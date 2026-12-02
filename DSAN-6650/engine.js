@@ -133,15 +133,15 @@ export class World {
   static async load(base, onBytes) {
     const w = new World();
     w.meta = await (await fetch(base + "/meta.json")).json();
-    const buf = w.meta.packed === "png" ? (await pngBytes(base + "/tables.png", onBytes)).buffer : (await fetchWithProgress(base + "/tables.bin", onBytes)).buffer;
+    const buf = w.meta.packed === "png" ? (await pngBytes(base + "/tables.dat", onBytes)).buffer : (await fetchWithProgress(base + "/tables.bin", onBytes)).buffer;
     for (const [name, t] of Object.entries(w.meta.tables)) {
       const n = t.shape.reduce((a, b) => a * b, 1);
       w[name] = new DTYPES[t.dtype](buf, t.offset, n);
     }
-    const [rgb, dep] = await Promise.all([imagePixels(base + "/photos.jpg", onBytes), imagePixels(base + "/depth.png", onBytes)]);
+    const [rgb, dep] = await Promise.all([imagePixels(base + "/photos.dat", onBytes), imagePixels(base + "/depth.dat", onBytes)]);
     w._init(rgb, dep);
     if (w.meta.walk) {
-      const bytes = await pngBytes(base + "/walk.png", onBytes), m = w.meta.walk;
+      const bytes = await pngBytes(base + "/walk.dat", onBytes), m = w.meta.walk;
       w.walkBits = bytes.subarray(0, m.bytes); w.sightBits = bytes.subarray(m.bytes, m.bytes + m.sight.bytes);
     }
     return w;

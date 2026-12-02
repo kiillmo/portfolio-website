@@ -917,7 +917,7 @@ async function loadContAgents() {
 }
 async function loadContWorld(key) {
   if (!state.contAgents || state.contWorlds[key]) return;
-  const [cj, colour] = await Promise.all([fetch(`data/${key}/cont.json`).then((r) => r.json()), pngBytes(`data/${key}/colour.png`)]);
+  const [cj, colour] = await Promise.all([fetch(`data/${key}/cont.json`).then((r) => r.json()), pngBytes(`data/${key}/colour.dat`)]);
   state.contWorlds[key] = new ContWorld(state.worlds[key], cj, colour);
 }
 
