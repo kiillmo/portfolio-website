@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<base href="/DSAN-6650/">
+<meta name="description" content="Splat hide and seek: play hide and seek against reinforcement learning agents inside a Gaussian splat scan of my apartment. DSAN 6650 final project.">
+<style>:root{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}[hidden]{display:none!important} body{margin:0}</style>
+<title>Splat Hide and Seek</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Instrument+Serif:ital@0;1&family=Spline+Sans:wght@400;500;600&family=Spline+Sans+Mono:wght@500&display=swap">
+<style>
+/* Two surfaces, on purpose. The menu is a sheet of warm paper laid over the live 3D scan (Spatia's paper, cobalt
+   ink and orange action). The game itself is dark, because you play it inside a dim scanned room. Cards, chips and
+   6 px corners follow the quiet gallery style of inspora.design: flat fills, no shadows, the selected chip solid. */
+:root {
+  /* game (dark) */
+  --night: #181b2a;
+  --night-2: #11131f;
+  --panel: #22253a;
+  --panel-2: #2b2e47;
+  --line: #3a3d58;
+  --text: #eceaf4;
+  --muted: #c1bed1;
+  --ink-d: #b6c5ff;        /* Spatia ink on dark; also the AI seeker's colour */
+  --orange: #ff5a2d;       /* action, shots, loud paint */
+  --orange-hi: #ff744e;
+  --on-orange: #201510;
+  --blend: #7fd0a8;        /* blend paint */
+  --lilac-d: #29283f;
+  /* menu (paper) */
+  --paper: #f6f3eb;
+  --paper-2: #ece8dc;
+  --paper-3: #e2ddcf;
+  --ink: #193acb;
+  --cobalt: #233fd1;
+  --text-p: #181b2a;
+  --muted-p: #555568;
+  --line-p: #c7c5d1;
+  --lilac: #dfd5ff;
+  --display: "Barlow Condensed", "Arial Narrow", "Roboto Condensed", system-ui, sans-serif;
+  --serif: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+  --body: "Spline Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "Spline Sans Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: dark;
+}
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { background: var(--night); color: var(--text); font-family: var(--body); font-size: 14px; line-height: 1.45; margin: 0; }
+body:has(#start:not([hidden])) { overflow: hidden; }
+
+/* ---------------------------------------------------------------- game layout */
+.app { height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: auto minmax(0, 1fr);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 12px; gap: 12px; box-sizing: border-box; }
+body:has(#start:not([hidden])) .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100dvh; padding: 0; gap: 0; }
+body:has(#start:not([hidden])) .rail, body:has(#start:not([hidden])) .top { display: none; }
+body:has(#start:not([hidden])) .stage { border: 0; border-radius: 0; }
+.top { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-width: 0; }
+.wordmark { font: 800 22px/1 var(--display); text-transform: uppercase; letter-spacing: 0.01em; margin: 0; white-space: nowrap; }
+.wordmark em { font: italic 400 19px/1 var(--serif); text-transform: none; color: var(--ink-d); letter-spacing: 0; margin-left: 4px; }
+.tag { font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; }
+.top .spacer { flex: 1; }
+
+button { font: 500 13px var(--body); color: var(--text); background: var(--panel-2); border: 1px solid transparent; border-radius: 6px; padding: 7px 12px; cursor: pointer; }
+button:hover { background: #363a5c; }
+button:disabled { cursor: default; opacity: 0.6; }
+button:focus-visible { outline: 2px solid var(--ink-d); outline-offset: 2px; }
+button.primary { background: var(--orange); color: var(--on-orange); font-weight: 600; }
+button.primary:hover { background: var(--orange-hi); }
+button.ghost { background: transparent; border-color: var(--line); }
+button.ghost:hover { border-color: var(--muted); background: transparent; }
+button[aria-pressed="true"] { background: var(--ink-d); color: var(--night); }
+
+.stage { position: relative; min-height: 0; min-width: 0; border-radius: 6px; overflow: hidden; background: var(--night-2); border: 1px solid var(--line); }
+#view, #fallback { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#fallback { object-fit: contain; }
+.hud { position: absolute; left: 12px; top: 12px; right: 12px; display: flex; gap: 6px; flex-wrap: wrap; pointer-events: none; }
+.chip { font-family: var(--mono); font-size: 12px; background: rgba(17, 19, 31, 0.78); border: 1px solid rgba(236, 234, 244, 0.1); padding: 4px 9px; border-radius: 999px; font-variant-numeric: tabular-nums; }
+.chip b { color: var(--orange); font-weight: 500; }
+.cross { position: absolute; left: 50%; top: 50%; width: 44%; height: 100%; transform: translate(-50%, -50%); pointer-events: none; border-left: 1px dashed rgba(255, 90, 45, 0.3); border-right: 1px dashed rgba(255, 90, 45, 0.3); }
+.cross::after { content: ""; position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; border: 2px solid var(--orange); }
+.noise { position: absolute; left: 50%; top: 50%; width: 180px; height: 180px; margin: -90px 0 0 -90px; pointer-events: none; opacity: 0; transition: opacity 0.6s; }
+.noise.on { opacity: 1; transition: none; }
+.noise i { position: absolute; left: 50%; top: 0; width: 0; height: 0; margin-left: -12px; border-left: 12px solid transparent; border-right: 12px solid transparent; border-bottom: 20px solid var(--ink-d); transform-origin: 12px 90px; }
+.banner { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); width: max-content; max-width: min(560px, calc(100% - 32px)); box-sizing: border-box; text-align: center; background: rgba(17, 19, 31, 0.88); border: 1px solid var(--line); border-radius: 6px; padding: 10px 16px; font-size: 14px; }
+.banner:empty { display: none; }
+.countdown { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 4px; pointer-events: none; z-index: 4; }
+.countdown.dark { background: #0b0c14; }               /* eyes closed means nothing shows through */
+.countdown b { font: 800 clamp(72px, 14vw, 150px)/0.9 var(--display); color: var(--orange); }
+.countdown span { font: italic 400 22px/1.2 var(--serif); color: var(--text); padding: 0 16px; }
+
+.rail { min-height: 0; min-width: 0; overflow-y: auto; display: grid; gap: 10px; align-content: start; }
+.box { background: var(--panel); border-radius: 6px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
+.box h3 { margin: 0; font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+#map { width: 100%; aspect-ratio: 1; background: var(--night-2); border-radius: 4px; touch-action: manipulation; }
+#aiview.radar { image-rendering: auto; }
+#aiview { width: 100%; aspect-ratio: 4 / 3; image-rendering: pixelated; border-radius: 4px; background: #000; }
+.probs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font: 11px var(--mono); color: var(--muted); }
+.probs div { display: grid; gap: 3px; }
+.probs .bar { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; }
+.probs .bar i { display: block; height: 100%; background: var(--ink-d); width: 0; }
+.pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.pad button { padding: 10px 0; font-family: var(--mono); }
+.row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: var(--muted); }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+.compass { display: grid; grid-template-columns: repeat(3, 44px); gap: 4px; justify-content: start; }
+.compass button { height: 44px; padding: 0; font-size: 16px; }
+.compass button.blend { background: #1d3a30; border-color: var(--blend); color: var(--blend); }
+.compass button.loud { background: #44200f; border-color: var(--orange); color: var(--orange); }
+.compass button.body { background: #2a3154; border-color: var(--ink-d); color: var(--ink-d); }
+.small { font-size: 12.5px; color: var(--muted); }
+#shapes { display: flex; flex-wrap: wrap; gap: 6px; }
+.touch { position: absolute; inset: auto 0 0 0; height: 0; pointer-events: none; }
+.joy { position: absolute; left: max(18px, env(safe-area-inset-left, 0px)); bottom: 70px; width: 120px; height: 120px; border-radius: 50%; border: 1px solid rgba(236, 234, 244, 0.2); background: rgba(17, 19, 31, 0.4); pointer-events: auto; touch-action: none; }
+.joy i { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%; background: rgba(236, 234, 244, 0.38); }
+.tbtns { position: absolute; right: max(18px, env(safe-area-inset-right, 0px)); bottom: 70px; display: grid; gap: 10px; pointer-events: auto; }
+.tbtns button { width: 76px; height: 56px; border-radius: 12px; background: rgba(17, 19, 31, 0.66); font: 700 15px var(--display); text-transform: uppercase; letter-spacing: 0.04em; }
+.tbtns button.primary { background: var(--orange); }
+#stage.locked { cursor: none; }
+@media (pointer: fine) { .touch { display: none; } }
+kbd { font: 11px var(--mono); background: var(--panel-2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--text); }
+
+/* ---------------------------------------------------------------- start menu: a paper sheet over the live scan */
+.start { position: fixed; inset: 0; z-index: 30; overflow-y: auto; overscroll-behavior: contain; }
+.sheet { width: min(540px, 100%); background: var(--paper); color: var(--text-p); min-height: 100%; display: flex; flex-direction: column; box-sizing: border-box; color-scheme: light; }
+.sheet-body { flex: 1; padding: 28px 28px 24px; padding-left: max(28px, env(safe-area-inset-left, 0px)); display: grid; gap: 22px; align-content: start; }
+.kicker { margin: 0; font: 500 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink); display: flex; gap: 10px; flex-wrap: wrap; }
+.kicker span + span::before { content: "/"; margin-right: 10px; color: var(--line-p); }
+.title { margin: 0; font: 800 clamp(60px, 9vw, 104px)/0.86 var(--display); text-transform: uppercase; letter-spacing: -0.01em; color: var(--text-p); }
+.title .amp { color: var(--orange); }
+.title em { display: block; margin-top: 10px; font: italic 400 clamp(26px, 3.2vw, 34px)/1.05 var(--serif); text-transform: none; letter-spacing: 0; color: var(--ink); }
+.lede { margin: 0; font-size: 15.5px; line-height: 1.55; color: var(--muted-p); max-width: 46ch; }
+.lede b { color: var(--text-p); font-weight: 500; }
+.specs { margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line-p); border-bottom: 1px solid var(--line-p); }
+.specs div { padding: 10px 0 10px 12px; border-left: 1px solid var(--line-p); min-width: 0; }
+.specs div:first-child { border-left: 0; padding-left: 0; }
+.specs dt { font: 800 28px/1 var(--display); color: var(--text-p); }
+.specs dd { margin: 3px 0 0; font: 500 10.5px/1.3 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-p); }
+.group { display: grid; gap: 8px; }
+.group > .label { font: 500 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted-p); }
+.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.choices.compact { grid-template-columns: repeat(2, max-content); }
+.sheet .choice { text-align: left; padding: 12px 14px; border-radius: 6px; display: grid; gap: 3px; align-content: start; background: var(--paper-2); color: var(--text-p); border: 1px solid transparent; }
+.sheet .choice:hover { background: var(--paper-3); }
+.sheet .choice strong { font: 700 20px/1.05 var(--display); text-transform: uppercase; letter-spacing: 0.01em; }
+.sheet .choice span { color: var(--muted-p); font-size: 12.5px; line-height: 1.4; }
+.sheet .choice[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.sheet .choice[aria-pressed="true"] span { color: var(--lilac); }
+.sheet .choices.compact .choice { padding: 9px 16px; }
+.sheet .choice:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
+.how { border-top: 1px solid var(--line-p); padding-top: 14px; }
+.how summary { cursor: pointer; font: 700 18px var(--display); text-transform: uppercase; letter-spacing: 0.02em; color: var(--text-p); list-style: none; display: flex; justify-content: space-between; align-items: center; }
+.how summary::-webkit-details-marker { display: none; }
+.how summary::after { content: "+"; font: 500 20px var(--mono); color: var(--ink); }
+.how[open] summary::after { content: "\2212"; }
+.how ul { margin: 10px 0 0; padding-left: 18px; color: var(--muted-p); display: grid; gap: 6px; font-size: 13.5px; }
+.how ul b { color: var(--text-p); font-weight: 500; }
+.sheet kbd { background: var(--paper); border-color: var(--line-p); color: var(--text-p); }
+.sheet-foot { z-index: 1; position: sticky; bottom: 0; background: var(--paper); border-top: 1px solid var(--line-p); padding: 12px 28px calc(14px + env(safe-area-inset-bottom, 0px)); padding-left: max(28px, env(safe-area-inset-left, 0px)); display: grid; gap: 10px; }
+.progress { height: 3px; background: var(--paper-3); border-radius: 2px; overflow: hidden; }
+.progress i { display: block; height: 100%; width: 0; background: var(--ink); transition: width 0.2s; }
+#go { width: 100%; padding: 14px 18px; border-radius: 6px; font: 800 26px/1 var(--display); text-transform: uppercase; letter-spacing: 0.03em; display: flex; justify-content: space-between; align-items: center; }
+#go::after { content: "\2192"; font: 500 24px var(--mono); }
+#go:disabled { background: var(--paper-3); color: var(--muted-p); opacity: 1; }
+#go:disabled::after { content: ""; }
+.foot-note { margin: 0; font: 500 11px var(--mono); color: var(--muted-p); letter-spacing: 0.04em; }
+.progress:has(+ #go:not(:disabled)) { display: none; }
+.coarse { display: none; }
+@media (pointer: coarse) { .coarse { display: inline; } .fine { display: none; } }
+.agents { margin: 0; font: 500 11px/1.5 var(--mono); color: var(--muted-p); letter-spacing: 0.04em; }
+.peek { position: fixed; right: max(18px, env(safe-area-inset-right, 0px)); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); z-index: 31; pointer-events: none; display: flex; gap: 8px; align-items: center; font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text); background: rgba(17, 19, 31, 0.7); padding: 6px 10px; border-radius: 999px; }
+.peek i { width: 7px; height: 7px; border-radius: 50%; background: var(--orange); animation: blink 1.6s ease-in-out infinite; }
+@keyframes blink { 50% { opacity: 0.25; } }
+
+/* ---------------------------------------------------------------- narrow screens */
+@media (max-width: 860px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(300px, 62svh) auto; height: auto; min-height: 100%; }
+  body:has(#start:not([hidden])) .app { height: 100dvh; grid-template-rows: minmax(0, 1fr); min-height: 0; }
+  .rail { overflow: visible; }
+  .start { padding-top: 30svh; }
+  .sheet { border-radius: 14px 14px 0 0; min-height: 70svh; }
+  .sheet-body { padding: 22px 16px 20px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .sheet-foot { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .peek { top: calc(12px + env(safe-area-inset-top, 0px)); bottom: auto; right: max(16px, env(safe-area-inset-right, 0px)); }
+}
+@media (max-width: 420px) {
+  .choices { grid-template-columns: 1fr; }
+  .choices.compact { grid-template-columns: repeat(2, max-content); }
+  .specs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .specs div:nth-child(3) { border-left: 0; padding-left: 0; }
+  .specs div:nth-child(n + 3) { border-top: 1px solid var(--line-p); }
+}
+
+/* ---------------------------------------------------------------- game screen, redesigned (Dec 2): the scan fills the
+   screen edge to edge; everything you read sits on the same warm paper as the menu, so the game and the menu are one
+   object. Paper column on the right (top on phones), a paper scoreboard over the view, ink toasts, a round-over card. */
+.app { grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "stage top" "stage rail"; padding: 0; gap: 0; }
+body:has(#start:not([hidden])) .app { grid-template-areas: "stage"; }
+.stage { grid-area: stage; border: 0; border-radius: 0; }
+.top { grid-area: top; background: var(--paper); color: var(--text-p); padding: 16px 18px 14px; padding-right: max(18px, env(safe-area-inset-right, 0px)); border-bottom: 1px solid var(--line-p); gap: 6px 10px; color-scheme: light; }
+.top .wordmark { font: 800 30px/0.9 var(--display); color: var(--text-p); width: 100%; order: -1; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.top .wordmark .amp { color: var(--orange); }
+.top .wordmark em { font: italic 400 20px/1 var(--serif); color: var(--ink); margin: 0; }
+.top .tag { color: var(--muted-p); font-size: 11px; }
+.rail { grid-area: rail; background: var(--paper); color: var(--text-p); padding: 14px 18px 18px; padding-right: max(18px, env(safe-area-inset-right, 0px)); gap: 12px; color-scheme: light; }
+.rail .box { background: #fcfaf4; border: 1px solid var(--line-p); padding: 14px; }
+.rail .box h3 { color: var(--ink); font-size: 11px; }
+.rail .small, .rail .legend, .rail .probs { color: var(--muted-p); }
+.rail .legend i { box-shadow: 0 0 0 1px rgba(24, 27, 42, 0.35); }
+.rail .probs .bar { background: var(--paper-3); }
+.rail .probs .bar i { background: var(--ink); }
+#map, #aiview { border-radius: 4px; }
+.rail button, .top button { background: var(--paper-3); color: var(--text-p); border: 1px solid transparent; }
+.rail button:hover, .top button:hover { background: #d8d2c2; }
+.rail button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.rail button.primary, .top button.primary { background: var(--orange); color: var(--on-orange); }
+.rail button.primary:hover { background: var(--orange-hi); }
+.top button.ghost { background: transparent; border-color: var(--line-p); color: var(--text-p); font: 500 12px var(--mono); text-transform: uppercase; letter-spacing: 0.08em; }
+.rail kbd { background: var(--paper); border-color: var(--line-p); color: var(--text-p); }
+.rail .compass button { background: var(--paper-3); }
+.rail .compass button.blend { background: #dff3ea; border-color: #1f7a55; color: #1f7a55; }
+.rail .compass button.loud { background: #ffe4da; border-color: #c2410c; color: #c2410c; }
+.rail .compass button.body { background: #e4e8ff; border-color: var(--ink); color: var(--ink); }
+.t-blend { color: #1f7a55; } .t-loud { color: #c2410c; }
+
+/* scoreboard over the view */
+.hud { left: 16px; top: 16px; right: auto; gap: 0; flex-wrap: nowrap; background: var(--paper); color: var(--text-p); border-radius: 6px; overflow: hidden; z-index: 3; }
+.hud:empty { display: none; }
+.hud .stat { padding: 8px 14px 9px; border-left: 1px solid var(--line-p); display: grid; gap: 2px; min-width: 52px; }
+.hud .stat:first-child { border-left: 0; }
+.hud .stat b { font: 800 30px/1 var(--display); font-variant-numeric: tabular-nums; color: var(--text-p); }
+.hud .stat b.hot { color: var(--orange); }
+.hud .stat span { font: 500 10px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted-p); white-space: nowrap; }
+.banner { background: var(--ink); color: var(--paper); border: 0; font-size: 14.5px; padding: 11px 18px; }
+.countdown span { font-size: 26px; }
+
+/* round over */
+.over { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); width: min(460px, calc(100% - 32px)); z-index: 5; }
+.over-card { background: var(--paper); color: var(--text-p); border-radius: 6px; padding: 20px 22px 18px; display: grid; gap: 12px; color-scheme: light; }
+.over-card .kicker { color: var(--ink); }
+.over-card h2 { margin: 0; font: 800 44px/0.92 var(--display); text-transform: uppercase; }
+.over-card h2.win { color: var(--ink); } .over-card h2.lose { color: var(--orange); }
+.over-card p.msg { margin: 0; font-size: 14.5px; line-height: 1.5; color: var(--muted-p); }
+.over-card .specs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.over-card .actions { display: flex; gap: 8px; }
+.over-card .actions button { flex: 1; padding: 12px 14px; font: 800 20px/1 var(--display); text-transform: uppercase; letter-spacing: 0.03em; background: var(--paper-3); color: var(--text-p); }
+.over-card .actions button.primary { background: var(--orange); color: var(--on-orange); }
+body:has(#over:not([hidden])) .banner { display: none; }
+
+@media (max-width: 860px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(300px, 62svh) auto; grid-template-areas: "top" "stage" "rail"; }
+  body:has(#start:not([hidden])) .app { grid-template-areas: "stage"; }
+  .top { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .top .wordmark { font-size: 24px; width: auto; }
+  .rail { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .hud .stat { padding: 6px 10px 7px; } .hud .stat b { font-size: 24px; }
+  .over-card h2 { font-size: 34px; }
+  .over-card .specs div:nth-child(3) { border-left: 1px solid var(--line-p); padding-left: 12px; border-top: 0; }
+  .over-card .specs dt { font-size: 24px; }
+}
+/* on touch screens the joystick and buttons sit at the bottom, so messages move up under the scoreboard */
+@media (pointer: coarse) { .banner { bottom: auto; top: 72px; } }
+@media (prefers-reduced-motion: reduce) { .noise { transition: none; } .peek i { animation: none; } }
+</style>
+
+<div class="app">
+  <header class="top">
+    <p class="wordmark"><span>Hide <span class="amp">&amp;</span> Seek</span><em>in a scanned apartment</em></p>
+    <span class="tag" id="where">loading</span>
+    <span class="spacer"></span>
+    <button id="newround" type="button" class="ghost">Menu</button>
+  </header>
+
+  <div class="stage" id="stage">
+    <canvas id="view"></canvas>
+    <canvas id="fallback" hidden></canvas>
+    <div class="cross" id="cross" hidden></div>
+    <div class="noise" id="noise"><i></i></div>
+    <div class="hud" id="hud"></div>
+    <div class="banner" id="banner"></div>
+    <div class="countdown" id="countdown" hidden><b></b><span></span></div>
+    <div class="over" id="over" hidden>
+      <div class="over-card">
+        <p class="kicker" id="overkicker">Round over</p>
+        <h2 id="overtitle"></h2>
+        <p class="msg" id="overmsg"></p>
+        <dl class="specs" id="overstats"></dl>
+        <div class="actions"><button type="button" class="primary" id="again">Play again</button><button type="button" id="tomenu">Menu</button></div>
+      </div>
+    </div>
+    <div class="touch" id="touch" hidden>
+      <div class="joy" id="joy"><i></i></div>
+      <div class="tbtns"><button type="button" class="primary" id="tshoot">Shoot</button><button type="button" id="tjump">Jump</button><button type="button" id="tpaint">Paint</button><button type="button" id="trun">Run</button></div>
+    </div>
+  </div>
+
+  <aside class="rail" id="rail">
+    <div class="box" id="mapbox">
+      <h3 id="maptitle">Map</h3>
+      <canvas id="map" width="600" height="600"></canvas>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="box" id="setupbox" hidden>
+      <h3>Your shape</h3>
+      <div id="shapes"></div>
+      <div id="sheetsetup" style="display:grid; gap:10px">
+      <h3 style="margin-top:4px">Paint sheets around you</h3>
+      <div class="row" style="align-items:flex-start; gap:14px">
+        <div class="compass" id="compass"></div>
+        <div class="small" style="flex:1; min-width:140px">Click a direction to stand a sheet there. Click again to switch between <b class="t-blend">blend</b> (copies the room behind it) and <b class="t-loud">loud</b> orange, and a third time to remove it. Up to 6. Sheets block walking until shot.</div>
+      </div>
+      <h3 style="margin-top:4px">Paint your body</h3>
+      <div class="row" style="align-items:flex-start; gap:14px">
+        <div class="compass" id="bodycompass"></div>
+        <div class="small" style="flex:1; min-width:140px">Pick the side the seeker will come from. Your body copies the room behind you as seen from there, so you nearly vanish from that side. During the round, press <kbd>P</kbd> (or Paint) to repaint yourself for where you are now, as seen from your camera.</div>
+      </div>
+      </div>
+      <div class="row"><button type="button" id="aiplan">Use the AI hider's plan</button><button type="button" class="primary" id="startround">Start the round</button></div>
+    </div>
+    <div class="box" id="aibox">
+      <h3 id="aititle">What the AI sees</h3>
+      <canvas id="aiview" width="64" height="48"></canvas>
+      <div class="probs" id="probs"></div>
+      <div class="small" id="aicaption">The trained seeker's real input: a 64 x 48 picture. Orange blocks mark where the picture differs from its memory of the empty room.</div>
+    </div>
+    <div class="box" id="controls">
+      <h3>Controls</h3>
+      <div id="seekpad">
+        <div class="pad">
+          <button type="button" data-act="1">&#8630; Turn</button><button type="button" data-act="0">&#8593; Step</button><button type="button" data-act="2">Turn &#8631;</button>
+        </div>
+        <div class="row" style="margin-top:6px"><button type="button" class="primary" data-act="3" style="flex:1">Shoot</button></div>
+        <p class="small" style="margin:6px 0 0"><kbd>W</kbd>/<kbd>&#8593;</kbd> step, <kbd>A</kbd> <kbd>D</kbd> turn, <kbd>Space</kbd> shoot. Each key is one step of the 200.</p>
+      </div>
+      <div id="freehelp" hidden>
+        <p class="small" style="margin:0" id="freekeys"></p>
+        <div class="row" style="margin-top:8px"><button type="button" id="camtoggle2">Camera: behind you</button><span class="row" id="speedctl"><span class="small">AI speed</span><button type="button" data-speed="500">Slow</button><button type="button" data-speed="350" aria-pressed="true">Normal</button><button type="button" data-speed="220">Fast</button></span></div>
+      </div>
+      <div id="hidepad" hidden>
+        <div class="pad" id="hpad"></div>
+        <div class="row" style="margin-top:6px"><button type="button" data-mv="9" style="flex:1">Climb up <kbd>R</kbd></button><button type="button" data-mv="10" style="flex:1">Climb down <kbd>F</kbd></button><button type="button" id="hpaint" style="flex:1">Repaint <kbd>P</kbd></button></div>
+        <div class="row" style="margin-top:6px"><span class="small">AI speed</span><button type="button" data-speed="700">Slow</button><button type="button" data-speed="380" aria-pressed="true">Normal</button><button type="button" data-speed="180">Fast</button><button type="button" id="camtoggle">Camera: AI's eyes</button></div>
+        <p class="small" style="margin:6px 0 0">Moves follow the map: <kbd>W</kbd> up, <kbd>A</kbd> left, <kbd>D</kbd> right, <kbd>X</kbd> down, <kbd>Q</kbd> <kbd>E</kbd> <kbd>Z</kbd> <kbd>C</kbd> diagonals, <kbd>S</kbd> stay. You move on 3 of every 4 steps, and the AI hears moves within 3 m.</p>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<section class="start" id="start" aria-label="Game menu">
+  <div class="sheet">
+    <div class="sheet-body">
+      <p class="kicker"><span>Reinforcement learning</span><span>Gaussian splat scan</span></p>
+      <h1 class="title">Hide <span class="amp">&amp;</span> Seek<em>in a real, scanned apartment</em></h1>
+      <p class="lede">Every wall, couch and shadow here is a <b>3D scan of my apartment</b>. The seeker and the hiders <b>learned to play against each other</b> by reinforcement learning. Pick a side and a version, and see if you can beat them.</p>
+      <dl class="specs">
+        <div><dt>3</dt><dd>AI hiders</dd></div>
+        <div><dt>12</dt><dd>Pellets</dd></div>
+        <div><dt>3 m</dt><dd>Catch range</dd></div>
+        <div><dt>1</dt><dd>Real home</dd></div>
+      </dl>
+
+      <div class="group">
+        <div class="label">Your role</div>
+        <div class="choices" id="roles">
+          <button type="button" class="choice" data-role="seek" aria-pressed="true"><strong>Seek</strong><span>The AI hides. Find every hider and shoot them before the clock runs out.</span></button>
+          <button type="button" class="choice" data-role="hide" aria-pressed="false"><strong>Hide</strong><span>Pick a spot, a shape and your paint, then stay hidden from the AI seeker.</span></button>
+        </div>
+      </div>
+      <div class="group">
+        <div class="label">Version</div>
+        <div class="choices" id="versions">
+          <button type="button" class="choice" data-ver="v1" aria-pressed="false"><strong>v1 &middot; Grid steps</strong><span>The first agents. Half-metre steps and 45&deg; turns, one move at a time, with the AI's 64 &times; 48 view.</span></button>
+          <button type="button" class="choice" data-ver="v2" aria-pressed="true"><strong>v2 &middot; Free roam</strong><span>The newest agents, trained overnight. Everyone moves freely and the hiders repaint on the run.</span></button>
+        </div>
+      </div>
+
+      <details class="how">
+        <summary>How a round works</summary>
+        <ul>
+          <li><b>Hiders are small:</b> a 0.77 m figure, a crate, a ball, a flat panel or a pole.</li>
+          <li><b>They hide anywhere:</b> clinging to walls, on top of furniture, under tables.</li>
+          <li><b>They paint:</b> sheets that copy the room behind them, and their own bodies, repainted live as the seeker moves.</li>
+          <li><b>Hiders move first.</b> The seeker waits out a 6 second head start, then has 12 pellets and must hit each hider from within 3 m.</li>
+          <li><b>Keys:</b> <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, mouse looks, <kbd>Shift</kbd> runs, click or <kbd>Space</kbd> shoots. Hiders jump onto walls with <kbd>Space</kbd> and repaint with <kbd>P</kbd>.</li>
+        </ul>
+      </details>
+      <p class="agents" id="agentinfo"></p>
+    </div>
+    <div class="sheet-foot">
+      <div class="progress" id="loadbar"><i></i></div>
+      <button type="button" class="primary" id="go" disabled>Loading the apartment</button>
+      <p class="foot-note"><span class="fine">Click the view to lock the mouse. <kbd>Esc</kbd> frees it.</span><span class="coarse">Left stick moves, drag to look, buttons on the right act.</span></p>
+    </div>
+  </div>
+  <div class="peek" aria-hidden="true"><i></i>Live 3D scan</div>
+</section>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+  "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.4.0/dist/spark.module.js"
+} }
+</script>
+<script type="module" src="app.js"></script>
