@@ -111,6 +111,7 @@ function frame(dt) {
   camera.lookAt(camPose.x + Math.cos(camPose.yaw) * cp, camPose.y + Math.sin(camPose.pitch), camPose.z + Math.sin(camPose.yaw) * cp);
   if (beam) { beam.material.opacity -= dt * 3; if (beam.material.opacity <= 0) { scene.remove(beam); beam = null; } }
   renderer.render(scene, camera);
+  if (posterFrames && !--posterFrames) hidePoster();
   if (state.phase === "over") placeSpot();
 }
 
@@ -158,10 +159,11 @@ async function loadApartment(key) {
   state.ready = true;
   $("loading").hidden = true; $("about").hidden = false;
   if (state.phase === "start") menuCamera(true);
-  if (renderer) hidePoster();
+  posterFrames = 12;                         // the scan needs a few frames before it shows
   if (state.queued) { state.role = state.queued; state.queued = null; newRound(); }
 }
 
+let posterFrames = 0;
 function hidePoster() {                      // the still picture that stands in while the scan loads
   $("poster").classList.add("off");
   setTimeout(() => { if ($("poster").classList.contains("off")) $("poster").hidden = true; }, 700);
