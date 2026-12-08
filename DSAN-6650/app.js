@@ -5,6 +5,7 @@ import { C as CC, ContWorld, ContGame, CSHAPES, loadNet, netAct, wrapC } from ".
 const $ = (id) => document.getElementById(id);
 const KIND_COL = ["#d9d6e6", "#b6c5ff", "#ff8fa3", "#7fd0a8", "#ffb347"];
 const EYE = FLOOR + 1.6;
+const VIEW_YAW = -0.34;                     // from the entrance, the direction that looks across the living room
 
 // ------------------------------------------------------------------ 3D (Spark), with a flat fallback
 let THREE = null, Spark = null;
@@ -15,15 +16,23 @@ try {
   console.warn("3D view unavailable, using the flat view", e);
 }
 
+let renderer;
 const state = { brain: "cont", contAgents: null, contWorlds: {}, cg: null, apt: "home", role: "seek", move: "free", nHiders: 3, shape: "figure", shapes: null, worlds: {}, scans: {}, agents: null,
-  game: null, games: [], phase: "start", busy: false, plan: null, pendingMove: 0, speed: 380, tickMs: 350, timer: null, cam: "eyes",
+  game: null, games: [], ready: false, queued: null, paused: false, showAI: true, log: [], caughtAt: [], focus: -1, rep: null, busy: false, plan: null, pendingMove: 0, speed: 380, tickMs: 350, timer: null, cam: "eyes",
   sheets: new Array(NH).fill(NONE), bodyDir: null, farStrokes: [], obs: null, movedDist: 0, lastShot: 0, lastPaint: 0 };
+// the page shows and hides its panels from these (see "what shows when" in index.html)
+for (const [k, v] of [["phase", "start"], ["role", "seek"]]) {
+  let now = v;
+  Object.defineProperty(state, k, { get: () => now, set: (x) => { now = x; document.body.dataset[k] = x; if (renderer) frameView(); } });
+}
+const live = () => state.phase === "play" || state.phase === "head";
+const scouting = () => state.phase === "setup" && state.brain === "cont";      // v2 hiders walk around before the round to pick a place
 const player = { x: 0, z: 0, yaw: 0, pitch: 0, run: false };     // a person in free roam (seeker), or the camera orbit (hider)
 const keys = new Set();
 const joy = { x: 0, y: 0 };
 
 const stage = $("stage"), canvas = $("view");
-let renderer, scene, camera, spark, bodyMesh = null, strokeMeshes = [], seekerMarker, beam = null;
+let scene, camera, spark, bodyMesh = null, strokeMeshes = [], seekerMarker, beam = null;
 const camPose = { x: 0, y: EYE, z: 0, yaw: 0, pitch: 0 }, camGoal = { ...camPose };
 
 function setup3D() {
@@ -45,7 +54,8 @@ function setup3D() {
     seekerMarker.add(head, cone, ring);
     seekerMarker.visible = false;
     scene.add(seekerMarker);
-    new ResizeObserver(resize).observe(stage);
+    const ro = new ResizeObserver(resize);
+    for (const el of [stage, $("setup"), $("over"), document.querySelector(".band")]) ro.observe(el);
     resize();
     return true;
   } catch (e) {
@@ -60,7 +70,18 @@ function resize() {
   renderer.setSize(r.width, r.height, false);
   camera.aspect = r.width / r.height;
   // the same 90 degree wide view the agents have
-  camera.fov = (2 * Math.atan(Math.tan(Math.PI / 4) / camera.aspect) * 180) / Math.PI;
+  // (narrower on an upright phone, where that would stretch the room)
+  camera.fov = Math.min(95, (2 * Math.atan(Math.tan(Math.PI / 4) / camera.aspect) * 180) / Math.PI);
+  frameView();
+}
+// keep the middle of the picture in the part of the screen that no panel covers
+function frameView() {
+  const r = stage.getBoundingClientRect(), p = state.phase;
+  let dx = 0, dy = 0;
+  if (p === "start") dy = document.querySelector(".band").offsetHeight / 2;
+  else if (p === "setup") { dy = $("setup").offsetHeight / 2; stage.style.setProperty("--setup", `${2 * dy}px`); }
+  else if (p === "over") { const o = $("over").getBoundingClientRect(); if (o.width < r.width - 10) dx = -o.width / 2; else dy = o.height / 2; }
+  if (dx || dy) camera.setViewOffset(r.width, r.height, dx, Math.min(dy, r.height * 0.36), r.width, r.height); else camera.clearViewOffset();
   camera.updateProjectionMatrix();
 }
 
@@ -69,7 +90,8 @@ function loop(t) {
   const dt = Math.min(0.1, Math.max(0, (t - lastT) / 1000)); lastT = t;
   try {
     freeUpdate(dt);
-    if (state.game && state.move === "free" && state.phase === "play" && t - lastMap > 120) { lastMap = t; drawMap(); if (!renderer) drawFallback(); }
+    if (state.game && state.move === "free" && live() && t - lastMap > 120) { lastMap = t; drawMap(); aimRing(); if (!renderer) drawFallback(); }
+    if (state.rep) replayFrame(dt);
     if (renderer) frame(dt);
   } catch (e) { console.warn(e); }
   requestAnimationFrame(loop);
@@ -80,7 +102,7 @@ function frame(dt) {
   if (state.game && state.phase !== "start") { updateBodies(); updateMarker(dt); }
   if (freeCamActive()) freeCamera(dt);
   else {
-    if (state.phase === "start") camGoal.yaw += dt * 0.12;   // the menu slowly looks around the scan
+    if (state.phase === "start") camGoal.yaw = VIEW_YAW + 0.3 * Math.sin(performance.now() / 7000);   // the menu slowly looks across the room
     for (const key of ["x", "y", "z", "pitch"]) camPose[key] += (camGoal[key] - camPose[key]) * k;
     let dy = camGoal.yaw - camPose.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); camPose.yaw += dy * k;
   }
@@ -89,6 +111,7 @@ function frame(dt) {
   camera.lookAt(camPose.x + Math.cos(camPose.yaw) * cp, camPose.y + Math.sin(camPose.pitch), camPose.z + Math.sin(camPose.yaw) * cp);
   if (beam) { beam.material.opacity -= dt * 3; if (beam.material.opacity <= 0) { scene.remove(beam); beam = null; } }
   renderer.render(scene, camera);
+  if (state.phase === "over") placeSpot();
 }
 
 function splatMesh(list) {           // list of {x,y,z, cov(9), r,g,b, a}
@@ -109,7 +132,6 @@ function splatMesh(list) {           // list of {x,y,z, cov(9), r,g,b, a}
 const loadbar = $("loadbar").firstElementChild;
 
 async function loadApartment(key) {
-  $("go").disabled = true; $("go").textContent = "Loading the apartment";
   const meta = await (await fetch(`data/${key}/meta.json`)).json();
   const use3D = !!(Spark && renderer);
   const total = 1400000 + 1900000 + 1200000 + (use3D ? meta.scan.bytes * 0.75 : 0);
@@ -117,7 +139,6 @@ async function loadApartment(key) {
   const onBytes = (n) => { got += n; loadbar.style.width = `${Math.min(100, (100 * got) / total)}%`; };
   if (!state.worlds[key]) state.worlds[key] = await World.load(`data/${key}`, onBytes);
   if (use3D && !state.scans[key]) {
-    $("go").textContent = "Loading the 3D scan";
     try {
       const parts = await Promise.all(meta.scan.files.map((f) => pngBytes(`data/${key}/${f}`, onBytes)));
       const bytes = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
@@ -134,13 +155,20 @@ async function loadApartment(key) {
   await loadContWorld(key);
   if (scene) for (const [k, meshes] of Object.entries(state.scans)) for (const m of meshes) { if (k === key) scene.add(m); else scene.remove(m); }
   loadbar.style.width = "100%";
-  $("go").disabled = false; $("go").textContent = "Play";
+  state.ready = true;
+  $("loading").hidden = true; $("about").hidden = false;
   if (state.phase === "start") menuCamera(true);
+  if (renderer) hidePoster();
+  if (state.queued) { state.role = state.queued; state.queued = null; newRound(); }
 }
 
+function hidePoster() {                      // the still picture that stands in while the scan loads
+  $("poster").classList.add("off");
+  setTimeout(() => { if ($("poster").classList.contains("off")) $("poster").hidden = true; }, 700);
+}
 function menuCamera(instant) {          // behind the menu: stand at the apartment's start and turn slowly
   const w = state.worlds[state.apt]; if (!w) return;
-  Object.assign(camGoal, { x: w.cellX(w.start), y: EYE, z: w.cellZ(w.start), pitch: -0.06 });
+  Object.assign(camGoal, { x: w.cellX(w.start), y: EYE, z: w.cellZ(w.start), yaw: VIEW_YAW, pitch: -0.06 });
   if (instant) Object.assign(camPose, camGoal);
 }
 
@@ -155,7 +183,6 @@ async function loadAgents() {
   const net = (n) => Object.fromEntries(Object.entries(n).map(([k, v]) => [k, dec(v.data)]));
   state.agents = { label: doc.label, iteration: doc.iteration, seeker: net(doc.nets.seeker), mover: net(doc.nets.mover), plans: doc.plans,
     figure: { xyz: dec(doc.figure.xyz), cov: dec(doc.figure.cov), rgb: dec(doc.figure.rgb) } };
-  $("agentinfo").textContent = `Agents: ${doc.label}.`;
 }
 
 // ------------------------------------------------------------------ flat fallback view
@@ -184,6 +211,7 @@ function drawAI(probs) {
   }
   actx.strokeStyle = "rgba(255,90,45,0.5)"; actx.lineWidth = 0.5;
   actx.strokeRect(W / 2 - RULES.shoot_half_width, 0, 2 * RULES.shoot_half_width, H);
+  $("aicaption").textContent = state.role === "seek" ? "Your view at the size the first AI seeker gets it: 64 by 48 pixels." : "The first AI seeker's view, 64 by 48 pixels. Orange marks what looks different from the empty room.";
   const names = ["step", "left", "right", "shoot"];
   $("probs").innerHTML = probs ? names.map((n, i) => `<div>${n} ${(probs[i] * 100).toFixed(0)}%<span class="bar"><i style="width:${probs[i] * 100}%"></i></span></div>`).join("") : "";
 }
@@ -258,7 +286,8 @@ function updateBodies() {
     const m = bodyMeshes[i], at = hiderNow(g);
     m.position.set(at[0], at[1], at[2]);
     m.rotation.set(0, -bodyYaw(g), 0);
-    m.visible = (!g.found || state.phase === "over") && !(state.role === "seek" && state.phase === "head");   // nothing to see while your eyes are closed
+    m.visible = (!g.found || state.phase === "over") && !(state.role === "seek" && state.phase === "head")   // nothing to see while your eyes are closed
+      && !(state.phase === "setup" && i > 0);
   });
   for (let i = state.games.length; i < bodyMeshes.length; i++) if (bodyMeshes[i]) bodyMeshes[i].visible = false;
 }
@@ -349,7 +378,7 @@ function previewCamera(spot) {           // hide setup: look down at the chosen 
 
 // ------------------------------------------------------------------ free roam: moving, the camera, collisions
 function freeCamActive() {
-  return state.move === "free" && !!state.game && (state.phase === "play" || state.phase === "head") && !(state.role === "hide" && state.cam === "eyes");
+  return state.move === "free" && !!state.game && (live() || scouting()) && !(state.role === "hide" && state.cam === "eyes");
 }
 function freeCamera(dt) {
   if (state.role === "seek") { Object.assign(camPose, { x: player.x, y: EYE, z: player.z, yaw: player.yaw, pitch: player.pitch }); Object.assign(camGoal, camPose); return; }
@@ -386,7 +415,7 @@ function walk(p, dx, dz) {
   }
 }
 function freeUpdate(dt) {
-  if (state.move !== "free" || !state.game || !(state.phase === "play" || state.phase === "head")) return;
+  if (state.move !== "free" || !state.game || state.paused || !(live() || scouting())) return;
   const turn = (keys.has("arrowright") ? 1 : 0) - (keys.has("arrowleft") ? 1 : 0);
   player.yaw += turn * 2.2 * dt;
   if (state.role === "seek" && state.phase === "head") return;               // eyes closed while they hide
@@ -435,7 +464,7 @@ function placePerson(g, s) {             // start of the round: on the floor, or
   player.pitch = -0.25;
 }
 function jump() {
-  if (state.role !== "hide" || state.move !== "free" || !(state.phase === "play" || state.phase === "head")) return;
+  if (state.role !== "hide" || state.move !== "free" || state.paused || !(live() || scouting())) return;
   const g = state.game, w = g.w, f = g.free, before = hiderNow(g).slice();
   if (f.kind === FLOOR_KIND) {
     let best = -1, bd = 0.95;
@@ -445,7 +474,7 @@ function jump() {
       const d = Math.hypot(dx, dz) + 0.25 * Math.abs(wrap(Math.atan2(dz, dx) - player.yaw)) / Math.PI;   // nearest, a little toward where you look
       if (d < bd) { bd = d; best = s; }
     }
-    if (best < 0) { banner("Nothing to jump onto here. Get within a metre of a wall or a piece of furniture."); return; }
+    if (best < 0) { banner("Nothing to climb here. Get closer to a wall or furniture."); return; }
     attachTo(g, best);
     const face = g.free.face;                          // keep the camera on the room side of the wall
     if (!Number.isNaN(face) && Math.abs(wrap(player.yaw - (face + Math.PI))) > Math.PI / 2) player.yaw = face + Math.PI;
@@ -456,7 +485,8 @@ function jump() {
   }
   g.anim = { from: before, to: g.free.pos.slice(), t0: performance.now(), dur: 280 };
   state.movedDist += 0.6;
-  banner(attached() ? `You jumped ${KIND_NAMES[g.free.kind]}. WASD crawls to the next spot, R/F climbs, Space drops down.` : "You dropped to the floor.");
+  banner(attached() ? `You are ${KIND_NAMES[g.free.kind]}.` : "You dropped to the floor.");
+  keyHints();
 }
 function crawl(k) {
   const g = state.game, w = g.w, s = g.free.spot;
@@ -481,9 +511,10 @@ function crawl(k) {
   else attachTo(g, dest);
   g.anim = { from: before, to: g.free.pos.slice(), t0: performance.now(), dur: 300 };
   state.movedDist += 0.5;
+  keyHints();
 }
 function livePaint() {
-  if (state.role !== "hide" || !(state.phase === "play" || state.phase === "head")) return;
+  if (state.role !== "hide" || state.paused || !(live() || scouting())) return;
   const now = performance.now();
   if (now - state.lastPaint < 800) return;
   state.lastPaint = now;
@@ -493,32 +524,35 @@ function livePaint() {
   g.paintBody(o);
   state.bodyDir = o;
   updateBodies();
-  banner(`You repainted your body to match the room as seen from ${fromCamera ? "your camera" : "the AI seeker"}.`);
+  banner(`Repainted to match the room, as seen from ${fromCamera ? "your camera" : "the AI seeker"}.`);
 }
 
 // ------------------------------------------------------------------ the map
 const map = $("map"), mctx = map.getContext("2d");
 let mapT = null;
-function mapTransform(w) {
+function mapTransform(w, size = map.width) {
   let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
   for (let c = 0; c < w.N; c++) { x0 = Math.min(x0, w.cellX(c)); x1 = Math.max(x1, w.cellX(c)); z0 = Math.min(z0, w.cellZ(c)); z1 = Math.max(z1, w.cellZ(c)); }
-  const span = Math.max(x1 - x0, z1 - z0) + 1.2, sc = map.width / span;
-  return { sc, ox: (map.width - (x1 - x0) * sc) / 2 - x0 * sc, oz: (map.height - (z1 - z0) * sc) / 2 - z0 * sc };
+  const span = Math.max(x1 - x0, z1 - z0) + 1.2, sc = size / span;
+  return { sc, ox: (size - (x1 - x0) * sc) / 2 - x0 * sc, oz: (size - (z1 - z0) * sc) / 2 - z0 * sc };
 }
-const mx = (x) => x * mapT.sc + mapT.ox, mz = (z) => z * mapT.sc + mapT.oz;
-
-function drawMap() {
-  const g = state.game, w = g.w, hide = state.role === "hide", over = state.phase === "over";
-  mapT = mapTransform(w);
+function seekerPose() {                     // where the seeker is and which way it faces, whoever plays it
+  const g = state.game, w = g.w;
+  if (state.brain === "cont" && state.cg && state.role === "hide") return [state.cg.sx, state.cg.sz, state.cg.syaw];
+  if (state.move === "free" && state.role === "seek") return [player.x, player.z, player.yaw];
+  return [w.cellX(g.cell), w.cellZ(g.cell), w.yaw[g.heading]];
+}
+function drawRooms(ctx, size, w, seen) {    // floor, furniture and walls
+  mapT = mapTransform(w, size);
   const half = 0.25 * mapT.sc;
-  mctx.clearRect(0, 0, map.width, map.height);
+  ctx.clearRect(0, 0, size, size);
   for (let c = 0; c < w.N; c++) {
-    mctx.fillStyle = w.open[c] ? (g.visited[c] && !hide ? "#3a3e66" : "#262a42") : "#3b2c35";
-    mctx.fillRect(mx(w.cellX(c)) - half, mz(w.cellZ(c)) - half, 2 * half, 2 * half);
+    ctx.fillStyle = w.open[c] ? (seen && seen[c] ? "#5560a8" : "#262a42") : "#3b2c35";
+    ctx.fillRect(mx(w.cellX(c)) - half, mz(w.cellZ(c)) - half, 2 * half + 0.5, 2 * half + 0.5);
   }
   // walls: an open cell with no step toward its neighbour
-  mctx.strokeStyle = "#dfd5ff"; mctx.lineWidth = 2;
-  mctx.beginPath();
+  ctx.strokeStyle = "#dfd5ff"; ctx.lineWidth = size / 250;
+  ctx.beginPath();
   for (let c = 0; c < w.N; c++) {
     if (!w.open[c]) continue;
     for (const k of [0, 2, 4, 6]) {
@@ -526,10 +560,24 @@ function drawMap() {
       if (n >= 0 && (!w.open[n] || w.fwd[c * NH + k] === n)) continue;
       const dx = Math.round(Math.cos(w.yaw[k])), dz = Math.round(Math.sin(w.yaw[k]));
       const ex = w.cellX(c) + dx * 0.25, ez = w.cellZ(c) + dz * 0.25;
-      mctx.moveTo(mx(ex - dz * 0.25), mz(ez - dx * 0.25)); mctx.lineTo(mx(ex + dz * 0.25), mz(ez + dx * 0.25));
+      ctx.moveTo(mx(ex - dz * 0.25), mz(ez - dx * 0.25)); ctx.lineTo(mx(ex + dz * 0.25), mz(ez + dx * 0.25));
     }
   }
-  mctx.stroke();
+  ctx.stroke();
+}
+function drawSeeker(ctx, [sx, sz, yaw], fill, cone, r) {
+  const x = mx(sx), z = mz(sz);
+  ctx.fillStyle = cone;
+  ctx.beginPath(); ctx.moveTo(x, z); ctx.arc(x, z, 4 * mapT.sc, yaw - Math.PI / 4, yaw + Math.PI / 4); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = ctx.strokeStyle = fill; ctx.lineWidth = r * 0.45;
+  ctx.beginPath(); ctx.arc(x, z, r, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x, z); ctx.lineTo(x + Math.cos(yaw) * r * 2.2, z + Math.sin(yaw) * r * 2.2); ctx.stroke();
+}
+const mx = (x) => x * mapT.sc + mapT.ox, mz = (z) => z * mapT.sc + mapT.oz;
+
+function drawMap() {
+  const g = state.game, w = g.w, hide = state.role === "hide", over = state.phase === "over";
+  drawRooms(mctx, map.width, w, hide ? null : state.brain === "cont" && state.cg ? state.cg.seen : g.visited);
   // paint (you see the sheets when hiding, and everyone's at the end)
   if (hide || over) for (const h of state.games) h.strokes?.forEach((st) => {
     if (st.alive !== undefined && st.alive <= RULES.solid_share * st.splats.xyz.length / 3) return;
@@ -538,7 +586,7 @@ function drawMap() {
     mctx.beginPath(); mctx.moveTo(mx(c[0] - n[1] * 0.31), mz(c[1] + n[0] * 0.31)); mctx.lineTo(mx(c[0] + n[1] * 0.31), mz(c[1] - n[0] * 0.31)); mctx.stroke();
   });
   // hiding spots during setup
-  if (state.phase === "setup") {
+  if (state.phase === "setup" && state.brain !== "cont") {
     for (let s = 0; s < w.S; s++) {
       mctx.fillStyle = KIND_COL[w.spot_kind[s]];
       const r = s === g.spot ? 7 : 3.2;
@@ -551,59 +599,60 @@ function drawMap() {
     if (!(hide || over || h.found)) return;
     const at = hiderNow(h), x = mx(at[0]), z = mz(at[2]);
     if (h.found && !over) {
-      mctx.strokeStyle = "#8f8ca3"; mctx.lineWidth = 3; mctx.beginPath();
-      mctx.moveTo(x - 6, z - 6); mctx.lineTo(x + 6, z + 6); mctx.moveTo(x + 6, z - 6); mctx.lineTo(x - 6, z + 6); mctx.stroke();
+      mctx.strokeStyle = "#ff744e"; mctx.lineWidth = 6; mctx.beginPath();
+      mctx.moveTo(x - 10, z - 10); mctx.lineTo(x + 10, z + 10); mctx.moveTo(x + 10, z - 10); mctx.lineTo(x - 10, z + 10); mctx.stroke();
       return;
     }
     mctx.fillStyle = h.found ? "#6e6b82" : you ? "#ffffff" : "#ffd2a8"; mctx.strokeStyle = "#ff5a2d"; mctx.lineWidth = 3;
-    mctx.beginPath(); mctx.arc(x, z, you ? 8 : 6.5, 0, 7); mctx.fill(); mctx.stroke();
+    mctx.beginPath(); mctx.arc(x, z, you ? 13 : 10, 0, 7); mctx.fill(); mctx.stroke();
   });
   // the seeker
-  if (state.phase !== "setup") {
-    const fp = state.move === "free" && !hide, cs = state.brain === "cont" && state.cg && hide ? state.cg : null;
-    const x = mx(cs ? cs.sx : fp ? player.x : w.cellX(g.cell)), z = mz(cs ? cs.sz : fp ? player.z : w.cellZ(g.cell)), yaw = cs ? cs.syaw : fp ? player.yaw : w.yaw[g.heading];
-    mctx.fillStyle = hide ? "rgba(182,197,255,0.16)" : "rgba(255,255,255,0.10)";
-    mctx.beginPath(); mctx.moveTo(x, z); mctx.arc(x, z, 4 * mapT.sc, yaw - Math.PI / 4, yaw + Math.PI / 4); mctx.closePath(); mctx.fill();
-    mctx.fillStyle = hide ? "#b6c5ff" : "#ffffff";
-    mctx.beginPath(); mctx.arc(x, z, 7, 0, 7); mctx.fill();
-    mctx.strokeStyle = mctx.fillStyle; mctx.lineWidth = 3; mctx.beginPath(); mctx.moveTo(x, z); mctx.lineTo(x + Math.cos(yaw) * 16, z + Math.sin(yaw) * 16); mctx.stroke();
-  }
+  if (state.phase !== "setup") drawSeeker(mctx, seekerPose(), hide ? "#b6c5ff" : "#ffffff", hide ? "rgba(182,197,255,0.16)" : "rgba(255,255,255,0.12)", 12);
   // the entrance
   mctx.fillStyle = "#c1bed1"; mctx.font = "600 20px 'Spline Sans', sans-serif";
   if (state.phase === "setup") mctx.fillText("start", mx(w.cellX(w.start)) - 20, mz(w.cellZ(w.start)) + 26);
 }
 
-function drawLegend() {
-  const items = state.phase === "setup" ? KIND_NAMES.map((n, k) => [KIND_COL[k], n]) :
-    state.role === "hide" ? [["#ffffff", "you"], ["#ffd2a8", "AI teammates"], ["#b6c5ff", "AI seeker"]].concat(state.brain === "cont" ? [] : [["#7fd0a8", "blend sheet"], ["#ff5a2d", "loud sheet"]])
-      : [["#ffffff", "you"], ["#8f8ca3", "caught"], ["#3a3e66", "where you have been"]];
-  $("legend").innerHTML = items.map(([c, n]) => `<span><i style="background:${c}"></i>${n}</span>`).join("");
-}
-
 // ------------------------------------------------------------------ HUD and messages
-const DIRS = ["ahead", "ahead and to the right", "to your right", "behind you on the right", "behind you", "behind you on the left", "to your left", "ahead and to the left"];
+const mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+function clock() {                          // what is left of the round: seconds in v2, steps in v1
+  if (state.brain === "cont" && state.cg) return Math.max(0, Math.ceil((CC.T_MAX - Math.max(state.cg.t, CC.HEAD)) * CC.DT));
+  return RULES.max_steps - state.game.t;
+}
+const clockText = (v) => (state.brain === "cont" ? mmss(v) : String(v));
 function hud() {
   const g = state.game;
   if (!g) return;
-  const n = state.games.length, caught = state.games.filter((h) => h.found).length;
-  const burned = state.games.reduce((a, h) => a + h.destroyed, 0);
-  const cont = state.brain === "cont" && state.cg;
-  const secs = cont ? Math.max(0, Math.ceil((CC.T_MAX - state.cg.t) * CC.DT))
-    : state.move === "free" ? Math.max(0, Math.ceil(((RULES.max_steps - g.t) * state.tickMs) / 1000)) : null;
-  const items = [secs !== null ? [secs, "seconds", secs <= 10] : [RULES.max_steps - g.t, "steps left", RULES.max_steps - g.t <= 20]];
-  items.push(state.role === "seek" ? [`${caught}/${n}`, "caught", false] : [`${n - caught}/${n}`, "hiders left", false]);
-  const ammo = cont ? state.cg.ammo : RULES.ammo - g.shots, full = cont ? CC.AMMO : RULES.ammo;
-  items.push([`${ammo}/${full}`, "pellets", ammo <= 2]);
-  if (!cont) items.push([burned, "paint burned", false]);
-  $("hud").innerHTML = items.map(([v, l, hot]) => `<div class="stat"><b${hot ? ' class="hot"' : ""}>${v}</b><span>${l}</span></div>`).join("");
+  const n = state.games.length, caught = state.games.filter((h) => h.found).length, cont = state.brain === "cont" && state.cg;
+  const left = clock(), ammo = cont ? state.cg.ammo : RULES.ammo - g.shots, full = cont ? CC.AMMO : RULES.ammo, seek = state.role === "seek";
+  state.games.forEach((h, i) => { if (h.found && state.caughtAt[i] === undefined) state.caughtAt[i] = clockText(left); });
+  $("hud").innerHTML = `<div><b class="disp">${seek ? caught : n - caught} / ${n}</b>${seek ? "caught" : "still hidden"}</div>` +
+    `<div class="clock${left <= (cont ? 10 : 20) ? " hot" : ""}"><b class="disp">${clockText(left)}</b>${cont ? "" : "steps left"}</div>` +
+    `<div><span class="ticks">${Array.from({ length: full }, (_, i) => `<i${i < ammo ? ' class="on"' : ""}></i>`).join("")}</span>${ammo} pellet${ammo === 1 ? "" : "s"} left</div>`;
 }
-let noiseTimer = null;
-function showNoise(h) {
-  const el = $("noise");
-  el.firstElementChild.style.transform = `rotate(${h[0] * 45}deg)`;
-  el.classList.add("on"); clearTimeout(noiseTimer); noiseTimer = setTimeout(() => el.classList.remove("on"), 700);
+function keyHints() {
+  if (state.move !== "free") return;
+  const K = (k, t) => `<span><kbd>${k}</kbd> ${t}</span>`;
+  $("keys").innerHTML = state.role === "seek" ? K("WASD", "move") + K("Shift", "run") + K("Click", "shoot")
+    : state.cam === "eyes" ? K("C", "back to you")
+    : (attached() ? K("WASD", "crawl") + K("R", "up") + K("F", "down") + K("Space", "drop") + K("P", "repaint")
+      : K("WASD", "move") + K("Shift", "run") + K("Space", "climb") + K("P", "repaint")) + K("C", "see what it sees");
 }
-const banner = (t) => { $("banner").textContent = t; };
+// how far away the thing under the crosshair is: the ring turns orange once it is close enough to hit
+function aimDistance() {
+  const w = state.game.w, cp = Math.cos(player.pitch), d = [Math.cos(player.yaw) * cp, Math.sin(player.pitch), Math.sin(player.yaw) * cp];
+  for (let t = 0.2; t < 12; t += 0.05) { const y = EYE + d[1] * t; if (y <= FLOOR || w.solidAt(player.x + d[0] * t, y, player.z + d[2] * t)) return t * cp; }
+  return 12;
+}
+function aimRing() { if (state.role === "seek" && state.move === "free") $("cross").classList.toggle("near", aimDistance() <= CC.TAG_RANGE); }
+let aimTimer = null;
+function aimHint() {
+  const d = aimDistance(), el = $("cross").firstElementChild;
+  el.textContent = d > CC.TAG_RANGE ? `${d.toFixed(1)} m away. Get within 3 m.` : "Missed.";
+  clearTimeout(aimTimer); aimTimer = setTimeout(() => { el.textContent = ""; }, 2000);
+}
+let bannerTimer = null;
+const banner = (t, ms = 4000) => { $("banner").textContent = t; clearTimeout(bannerTimer); if (t) bannerTimer = setTimeout(() => { $("banner").textContent = ""; }, ms); };
 function countdown(text, sub) {
   const el = $("countdown");
   el.hidden = text === null;
@@ -635,24 +684,17 @@ function newRound() {
   const w = state.worlds[state.apt];
   state.shapes ??= makeShapes(state.agents.figure);
   clearBodies();
-  $("over").hidden = true;
-  $("start").hidden = true;
-  const free = state.move === "free";
-  $("where").textContent = `${state.version === "v1" ? "v1 · grid steps" : "v2 · free roam"} · you ${state.role}`;
-  $("seekpad").hidden = state.role !== "seek" || free; $("hidepad").hidden = state.role !== "hide" || free;
-  $("freehelp").hidden = !free; $("camtoggle2").hidden = state.role !== "hide";
-  $("freekeys").innerHTML = state.role === "seek"
-    ? "<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to move, mouse to look (click the view to lock the mouse, <kbd>Esc</kbd> frees it), arrows also turn, hold <kbd>Shift</kbd> to run, click or <kbd>Space</kbd> to shoot. You have " + RULES.ammo + " pellets."
-    : "<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to move, mouse to look around you, hold <kbd>Shift</kbd> to run. <kbd>Space</kbd> jumps onto the nearest wall or furniture and back down; on a wall <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> crawl and <kbd>R</kbd>/<kbd>F</kbd> climb. <kbd>P</kbd> repaints your body to match the room as seen from your camera. The AI hears you move within 3 m.";
-  $("touch").hidden = !free;
-  $("tshoot").hidden = state.role !== "seek"; $("tjump").hidden = state.role !== "hide"; $("tpaint").hidden = state.role !== "hide";
-  $("cross").hidden = state.role !== "seek";
-  state.cam = free && state.role === "hide" ? "behind" : "eyes";
-  $("camtoggle2").textContent = "Camera: behind you";
+  setPaused(false); closeReplay(); banner("");
+  state.log = []; state.caughtAt = []; state.focus = -1; state.contSense = null;
+  $("start").hidden = true; hidePoster();
+  const free = state.move === "free", seek = state.role === "seek";
+  $("seekpad").hidden = !seek; $("hidepad").hidden = seek;
+  $("tshoot").hidden = !seek; $("tjump").hidden = seek; $("tpaint").hidden = seek;
+  $("cross").classList.remove("near");
+  state.cam = free && !seek ? "behind" : "eyes";
+  toolLabels();
   $("camtoggle").textContent = "Camera: AI's eyes";
-  $("maptitle").textContent = state.role === "seek" ? "Map" : "Map: pick where to start";
-  $("aititle").textContent = state.role === "seek" ? "Your view, as an AI seeker would see it" : "What the AI seeker sees";
-  $("speedctl").hidden = state.brain === "cont";
+  $("maptitle").textContent = seek ? (free ? "Where you have looked" : "Where you have been") : "You and the seeker";
   if (state.brain === "cont" && state.contWorlds[state.apt]) { contSetup(); return; }
   if (state.role === "seek") {
     state.games = pickPlans(state.nHiders).map((p) => aiHider(w, p));
@@ -661,7 +703,7 @@ function newRound() {
     startPlay();
   } else {
     state.phase = "setup";
-    $("setupbox").hidden = false; $("sheetsetup").hidden = false; $("aiplan").hidden = false;
+    $("setuphelp").textContent = "Match something already in the room, then paint if you like.";
     const g = new Game(w, state.shapes[state.shape]);
     state.games = [g]; state.game = g;
     state.sheets.fill(NONE); state.farStrokes = []; state.bodyDir = null;
@@ -669,7 +711,6 @@ function newRound() {
     for (let s = 0; s < w.S; s++) if (w.spot_kind[s] === WALL_HIGH && w.spotDist[w.start * w.S + s] > 4) { spot = s; break; }
     g.reset(spot, []);
     renderSetup();
-    banner("Pick a starting spot on the map, choose a shape, then paint sheets and your body if you like.");
   }
 }
 
@@ -684,11 +725,12 @@ function renderSetup() {
   const g = state.game;
   g.fig = state.shapes[state.shape];
   g.reset(g.spot, setupStrokes());
-  drawLegend(); drawMap(); renderCompass(); renderBodyCompass(); renderShapes();
+  drawMap(); renderCompass(); renderBodyCompass(); renderShapes();
   if (scene) { updateBodies(); refreshStrokes(); previewCamera(g.spot); seekerMarker.visible = false; }
   drawFallback();
   const w = g.w, s = g.spot;
-  $("maptitle").textContent = `Map: you start ${KIND_NAMES[w.spot_kind[s]]}`;
+  $("maptitle").textContent = "Your spot";
+  $("setuptip").textContent = `Pick a spot on the map. This one is ${KIND_NAMES[w.spot_kind[s]]}.`;
   drawAI(null);
 }
 
@@ -704,14 +746,19 @@ function renderBodyCompass() {
     ? `<button type="button" data-b="-1" class="${state.bodyDir === null ? "body" : ""}" title="no body paint">off</button>`
     : `<button type="button" data-b="${o}" class="${state.bodyDir === o ? "body" : ""}">${arrows[o]}</button>`).join("");
 }
+const ICONS = { figure: '<circle cx="32" cy="14" r="7"/><path d="M32 21v20M20 30h24M32 41l-9 15M32 41l9 15"/>', crate: '<path d="M12 22l20-9 20 9v22l-20 9-20-9zM12 22l20 9 20-9M32 31v22"/>',
+  ball: '<circle cx="32" cy="32" r="20"/><path d="M12 32c9 8 31 8 40 0"/>', slab: '<path d="M16 12l26-4v44l-26 4zM42 8l5 3v43l-5-2"/>', pole: '<ellipse cx="32" cy="10" rx="6" ry="3"/><path d="M26 10v44c0 4 12 4 12 0V10"/>' };
+const LABELS = { figure: "Figure", crate: "Crate", ball: "Ball", slab: "Panel", pole: "Pole" };
 function renderShapes() {
-  $("shapes").innerHTML = SHAPES.map((s) => `<button type="button" data-shape="${s}" aria-pressed="${s === state.shape}">${SHAPE_NAMES[s]}</button>`).join("");
+  const at = document.activeElement?.dataset?.shape;
+  $("shapes").innerHTML = SHAPES.map((s) => `<button type="button" data-shape="${s}" aria-pressed="${s === state.shape}"><svg viewBox="0 0 64 64" aria-hidden="true">${ICONS[s]}</svg>${LABELS[s]}</button>`).join("");
+  if (at) $("shapes").querySelector(`[data-shape="${at}"]`).focus();
 }
 
 function startPlay() {
   const lead = state.game, w = lead.w;
-  $("setupbox").hidden = true;
   if (state.role === "hide") {
+    $("maptitle").textContent = "You and the seeker";
     lead.plan = state.plan; lead.livePaint = false;
     const co = pickPlans(state.nHiders - 1, [state.plan.spot]).map((p) => aiHider(w, p));
     state.games = [lead, ...co];
@@ -726,7 +773,7 @@ function startPlay() {
   if (state.move === "free" && state.role === "seek") Object.assign(player, { x: w.cellX(w.start), z: w.cellZ(w.start), yaw: 0, pitch: 0 });
   clearBodies();
   if (scene) { updateBodies(); refreshStrokes(); }
-  drawLegend(); hud(); drawMap(); drawFallback(); drawAI(null);
+  hud(); drawMap(); drawFallback(); drawAI(null);
   placeCamera(true);
   if (freeCamActive()) freeCamera(1);
   startHead();
@@ -736,13 +783,12 @@ function startPlay() {
 function startHead() {
   const lead = state.game, w = lead.w, every = 500;
   state.phase = "head";
-  drawLegend();
-  $("maptitle").textContent = "Map";
+ 
   let left = RULES.head_start;
-  const tell = () => countdown(String(Math.ceil((left * every) / 1000)), state.role === "seek" ? "Eyes closed. The hiders are hiding." : "Head start: hide before the seeker opens its eyes.");
+  const tell = () => countdown(String(Math.ceil((left * every) / 1000)), state.role === "seek" ? "Eyes closed. They are hiding." : "Hide before it opens its eyes.");
   tell();
-  banner(state.role === "seek" ? `${state.nHiders} AI hider${state.nHiders > 1 ? "s are" : " is"} hiding. They can be on walls, on furniture or under tables, and they repaint themselves when they move.` : "Head start! Move now: the AI seeker is waiting at the entrance with its eyes closed.");
   state.timer = setInterval(() => {
+    if (state.paused) return;
     for (const g of state.games) {
       if (!g.livePaint || g.found) continue;             // AI hiders only
       g.cell = w.start; g.heading = 0;
@@ -756,7 +802,7 @@ function startHead() {
     }
     left--;
     tell();
-    drawMap();
+    drawMap(); record();
     if (scene) updateBodies();
     if (left <= 0) beginPlay();
   }, every);
@@ -771,59 +817,176 @@ function beginPlay() {
   drawAI(null); hud(); drawMap(); drawFallback();
   if (state.move === "free") state.timer = setInterval(state.role === "seek" ? freeSeekTick : freeHideTick, state.tickMs);
   else if (state.role === "hide") state.timer = setInterval(aiSeekerStep, state.speed);
-  banner(state.role === "seek" ? `Go! Catch them with a shot from within 3 m. The shot sprays about 24 degrees either side of the crosshair. ${RULES.ammo} pellets.` : "The AI seeker is coming. Stay out of its sight, or repaint yourself.");
+  banner(state.role === "seek" ? "Go! Get within 3 m to catch one." : "The seeker is coming.");
 }
 
 function afterStep(probs, instant = false) {
   const g = state.game;
   if (scene) { updateBodies(); if (g.lastShot?.burned || instant) refreshStrokes(); placeCamera(instant); if (g.lastShot && g.lastShot.hit !== "empty") shotBeam(); }
-  drawFallback(); drawMap(); hud(); drawAI(probs);
+  drawFallback(); drawMap(); hud(); drawAI(probs); record();
   if (state.role === "seek") {
 
     if (g.lastShot) {
       const left = state.games.filter((h) => !h.found).length;
-      banner(g.lastShot.hit === "hider" ? (left ? `Got one! ${left} still hiding.` : "Got them all!") : g.lastShot.hit === "paint" ? `You burned ${g.lastShot.burned} splats of paint.` : g.lastShot.hit === "empty" ? "Out of pellets." : "Missed.");
+      banner(g.lastShot.hit === "hider" ? (left ? `Got one! ${left} still hiding.` : "Got them all!") : g.lastShot.hit === "paint" ? "You shot through some paint." : g.lastShot.hit === "empty" ? "Out of pellets." : "Missed.");
     }
   } else if (g.lastShot?.hit === "hider" && g.lastShot.game !== g) banner("The AI caught one of your teammates!");
 }
 
 function endRound() {
   stopTimers();
-  state.phase = "over";
+  hud(); record();
+  setPaused(false);
   countdown(null);
+  if (seekerMarker) seekerMarker.visible = false;
+  const lead = state.game, seek = state.role === "seek", n = state.games.length, caught = state.games.filter((h) => h.found).length, cont = state.brain === "cont" && state.cg;
+  const full = cont ? CC.AMMO : RULES.ammo, shots = cont ? CC.AMMO - state.cg.ammo : lead.shots, left = full - shots, away = n - caught;
+  $("overtitle").textContent = seek ? (!away ? "You found them all" : away === n ? "They all got away" : `${["", "One", "Two"][away]} got away`) : lead.found ? "The AI found you" : "You stayed hidden";
+  $("overmsg").textContent = seek ? `You found ${caught} of ${n} and ${left ? `had ${left} pellet${left > 1 ? "s" : ""} left` : "ran out of pellets"}.` : `The AI found ${caught} of ${n} hiders and fired ${shots} of ${full} pellets.`;
+  $("overlist").innerHTML = state.games.map((g, i) => {
+    const shape = LABELS[g.fig.name] || LABELS[SHAPES.find((s) => state.shapes[s] === g.fig)], at = state.caughtAt[i];
+    const who = seek ? `<b>${shape}</b>` : `<b>${i ? "Teammate" : "You"}</b> (${shape.toLowerCase()})`;
+    const how = g.found ? (cont ? `caught at ${at}` : `caught, ${at} steps left`) : seek ? "got away" : "stayed hidden";
+    return `<li><button type="button" data-i="${i}"><span>${who}, ${KIND_NAMES[g.hiderPos().kind]}</span><span class="${g.found === seek ? "got" : "away"}">${how}</span></button></li>`;
+  }).join("");
+  $("swap").textContent = seek ? "Switch to hiding" : "Switch to seeking";
+  $("over").scrollTop = 0;
+  state.phase = "over";
   if (document.pointerLockElement) document.exitPointerLock?.();
-  const lead = state.game, n = state.games.length, caught = state.games.filter((h) => h.found).length;
-  const when = state.brain === "cont" && state.cg ? `${Math.round(state.cg.t * CC.DT)} s` : state.move === "free" ? `${Math.round((lead.t * state.tickMs) / 1000)} s` : `${lead.t} steps`;
-  const ammo = state.brain === "cont" && state.cg ? CC.AMMO : RULES.ammo;
-  if (state.role === "seek") banner(caught === n ? `You caught ${n > 1 ? `all ${n}` : "it"} after ${when}!` : `Round over: you caught ${caught} of ${n}. ${lead.shots >= ammo ? "You ran out of pellets. " : ""}The ones you missed are on the map now.`);
-  else banner(lead.found ? `The AI caught you after ${when}, ${KIND_NAMES[lead.hiderPos().kind]}. It caught ${caught} of ${n} hiders.` : `You survived! The AI caught ${caught} of ${n} hiders and fired ${lead.shots} of ${ammo} pellets.`);
-  showOver(caught, n, when, ammo);
   if (scene) { updateBodies(); refreshStrokes(); }
-  drawMap(); drawLegend(); hud();
-  if (scene && state.move === "grid") { seekerMarker.visible = true; state.cam = "above"; placeCamera(); }
+  showHider(seek && away ? state.games.findIndex((h) => !h.found) : 0, true);
 }
 
-function showOver(caught, n, when, ammo) {
-  const lead = state.game, seek = state.role === "seek";
-  const shots = state.brain === "cont" && state.cg ? CC.AMMO - state.cg.ammo : lead.shots;
-  const win = seek ? caught === n : !lead.found;
-  const t = $("overtitle");
-  t.textContent = seek ? (win ? "You found them all" : caught ? `You found ${caught} of ${n}` : "They stayed hidden") : (win ? "You stayed hidden" : "The AI found you");
-  t.className = win ? "win" : "lose";
-  $("overkicker").textContent = `Round over · ${state.version === "v1" ? "v1 grid steps" : "v2 free roam"} · you ${state.role}`;
-  $("overmsg").textContent = $("banner").textContent;
-  $("overstats").innerHTML = [[when, seek ? "Time" : win ? "Survived" : "Caught at"], [`${caught}/${n}`, "Caught"], [`${shots}/${ammo}`, "Pellets"]]
-    .map(([v, l]) => `<div><dt>${v}</dt><dd>${l}</dd></div>`).join("");
-  $("over").hidden = false;
+// look at one hider from a couple of metres away, and put a box around it
+function showHider(i, instant = false) {
+  const g = state.games[i], w = g.w, p = g.hiderPos(), at = p.pos, mid = [at[0], at[1] + 0.3, at[2]];
+  state.focus = i;
+  document.querySelectorAll("#overlist button").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.i === i));
+  $("spot").firstElementChild.textContent = state.role === "hide" ? (i ? "Your teammate was here" : "You were here") : g.found ? "You caught it here" : "It was right here";
+  let best = w.start, bs = 1e9;
+  for (let c = 0; c < w.N; c++) {
+    if (!w.open[c]) continue;
+    const x = w.cellX(c), z = w.cellZ(c), d = Math.hypot(x - at[0], z - at[2]);
+    if (d < 0.9 || d > 5) continue;
+    const sc = Math.abs(d - 2.4) + (w.lineClear([x, EYE, z], mid) ? 0 : 5);
+    if (sc < bs) { bs = sc; best = c; }
+  }
+  const cx = w.cellX(best), cz = w.cellZ(best);
+  Object.assign(camGoal, { x: cx, y: EYE, z: cz, yaw: Math.atan2(at[2] - cz, at[0] - cx), pitch: Math.atan2(mid[1] - EYE, Math.hypot(at[0] - cx, at[2] - cz)) * 0.8 });
+  if (instant) Object.assign(camPose, camGoal);
 }
+function placeSpot() {
+  const el = $("spot"), g = state.games[state.focus];
+  if (!g || !camera) { el.hidden = true; return; }
+  const p = g.hiderPos(), h = (g.fig.height || 1.72) * RULES.scale * p.squash, r = stage.getBoundingClientRect(), v = new THREE.Vector3();
+  camera.updateMatrixWorld();
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, ok = true;
+  for (const dx of [-0.2, 0.2]) for (const dz of [-0.2, 0.2]) for (const y of [0, h]) {
+    v.set(p.pos[0] + dx, p.pos[1] + y, p.pos[2] + dz).project(camera);
+    if (v.z > 1) ok = false;
+    const x = ((v.x + 1) / 2) * r.width, yy = ((1 - v.y) / 2) * r.height;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, yy); y1 = Math.max(y1, yy);
+  }
+  el.hidden = !ok;
+  Object.assign(el.style, { transform: `translate(${x0}px, ${y0}px)`, width: `${x1 - x0}px`, height: `${y1 - y0}px` });
+}
+$("overlist").addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) { closeReplay(); showHider(+b.dataset.i); } });
 $("again").addEventListener("click", () => newRound());
-$("tomenu").addEventListener("click", () => $("newround").click());
+$("swap").addEventListener("click", () => { state.role = state.role === "seek" ? "hide" : "seek"; newRound(); });
+$("tomenu").addEventListener("click", toMenu);
+
+// ------------------------------------------------------------------ the replay: the whole round, drawn from above
+const HCOL = ["#ffb347", "#7fd0a8", "#ff8fc0"];
+function record() {
+  if (!state.game || !live()) return;
+  state.log.push({ c: state.phase === "head" ? null : clock(), s: seekerPose(), h: state.games.map((g) => { const p = g.hiderPos().pos; return [p[0], p[2], g.found]; }) });
+}
+function openReplay() {
+  if (state.log.length < 2) return;
+  const seek = state.role === "seek";
+  state.rep = { at: 0, play: true };
+  $("replaykey").innerHTML = [["#ffffff", seek ? "You" : "AI seeker"]].concat(state.games.map((g, i) => [HCOL[i], !seek && !i ? "You" : LABELS[SHAPES.find((s) => state.shapes[s] === g.fig)]]))
+    .map(([c, t]) => `<span><i style="background:${c}"></i>${t}</span>`).join("");
+  $("replay").hidden = false;
+}
+function closeReplay() { state.rep = null; $("replay").hidden = true; }
+function replayFrame(dt) {
+  const R = state.rep, L = state.log, last = L.length - 1, cv = $("replaymap"), ctx = cv.getContext("2d");
+  if (R.play) R.at = Math.min(last, R.at + dt * (state.brain === "cont" ? 20 : 10));        // v2: five times as fast as you played
+  if (R.at >= last) R.play = false;
+  const i = Math.min(last, Math.floor(R.at)), j = Math.min(last, i + 1), f = R.at - i, A = L[i], B = L[j], mix = (a, b) => a + (b - a) * f;
+  drawRooms(ctx, cv.width, state.game.w, null);
+  const trail = (get, col) => {
+    ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.globalAlpha = 0.55; ctx.beginPath();
+    for (let k = 0; k <= i; k++) { const p = get(L[k]); if (k) ctx.lineTo(mx(p[0]), mz(p[1])); else ctx.moveTo(mx(p[0]), mz(p[1])); }
+    ctx.stroke(); ctx.globalAlpha = 1;
+  };
+  trail((l) => l.s, "#ffffff");
+  A.h.forEach((_, k) => trail((l) => l.h[k], HCOL[k]));
+  drawSeeker(ctx, [mix(A.s[0], B.s[0]), mix(A.s[1], B.s[1]), A.s[2] + wrap(B.s[2] - A.s[2]) * f], "#ffffff", "rgba(255,255,255,0.14)", 15);
+  A.h.forEach((h, k) => {
+    const x = mx(mix(h[0], B.h[k][0])), z = mz(mix(h[1], B.h[k][1]));
+    ctx.fillStyle = ctx.strokeStyle = HCOL[k]; ctx.lineWidth = 7; ctx.beginPath();
+    if (h[2]) { ctx.moveTo(x - 13, z - 13); ctx.lineTo(x + 13, z + 13); ctx.moveTo(x + 13, z - 13); ctx.lineTo(x - 13, z + 13); ctx.stroke(); }
+    else { ctx.arc(x, z, 14, 0, 7); ctx.fill(); }
+  });
+  $("replayat").value = R.at / last;
+  $("replayclock").textContent = A.c === null ? "Hiding" : clockText(A.c);
+  $("replayplay").textContent = R.play ? "Pause" : R.at >= last ? "Again" : "Play";
+}
+$("watch").addEventListener("click", openReplay);
+$("replayclose").addEventListener("click", closeReplay);
+$("replayplay").addEventListener("click", () => { const R = state.rep; if (R.at >= state.log.length - 1) R.at = 0; R.play = !R.play; });
+$("replayat").addEventListener("input", (e) => { state.rep.play = false; state.rep.at = +e.target.value * (state.log.length - 1); });
+
+// ------------------------------------------------------------------ pausing, the menu and the extra views
+function setPaused(on) {
+  state.paused = on; keys.clear(); joy.x = joy.y = 0;
+  $("pausebox").hidden = !on;
+  if (on) { if (document.pointerLockElement) document.exitPointerLock?.(); $("resume").focus(); }
+}
+const pause = () => { if (live() && !state.paused) setPaused(true); };
+const resume = () => { setPaused(false); lockMouse(); };
+let noLock = false;
+function lockMouse() {                      // if the browser refuses, drag to look and click to shoot instead
+  if (state.move !== "free" || !matchMedia("(pointer: fine)").matches) return;
+  try { stage.requestPointerLock?.()?.catch?.(() => { if (live() && !noLock) banner(state.role === "seek" ? "Drag to look, click to shoot." : "Drag to look around."); noLock = true; }); } catch (e) { /* drag to look */ }
+}
+document.addEventListener("pointerlockchange", () => { if (document.pointerLockElement) noLock = false; else pause(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
+function toMenu() {
+  stopTimers(); setPaused(false); closeReplay(); countdown(null); banner("");
+  state.phase = "start";
+  if (seekerMarker) seekerMarker.visible = false;
+  clearBodies(); state.games = []; refreshStrokes(); state.game = null;
+  if (!renderer) { $("poster").hidden = false; $("poster").classList.remove("off"); }
+  $("start").hidden = false; menuCamera(true);
+}
+function toolLabels() {
+  const ai = state.showAI ? "Hide AI view" : "Show AI view", cam = state.cam === "eyes" ? "Back to you" : "See what it sees", own = state.role === "hide" && state.move === "free";
+  $("aibox").hidden = !state.showAI;
+  $("aitoggle").lastElementChild.textContent = $("aitoggle2").textContent = ai;
+  $("camtoggle3").textContent = cam;
+  $("camtoggle3").hidden = !own;
+  if (state.game) keyHints();
+}
+function toggleAI() { state.showAI = !state.showAI; toolLabels(); }
+function toggleCam() {
+  if (state.role !== "hide" || state.move !== "free" || !live()) return;
+  state.cam = state.cam === "eyes" ? "behind" : "eyes"; toolLabels(); placeCamera(true);
+}
+const toggleMap = () => $("mapbox").classList.toggle("shut");
+$("pause").addEventListener("click", pause); $("resume").addEventListener("click", resume);
+$("restart").addEventListener("click", () => newRound()); $("quit").addEventListener("click", toMenu); $("setupback").addEventListener("click", toMenu);
+$("aitoggle").addEventListener("click", toggleAI); $("aitoggle2").addEventListener("click", toggleAI);
+$("camtoggle3").addEventListener("click", toggleCam);
+$("maptoggle").addEventListener("click", toggleMap);
 
 // ------------------------------------------------------------------ the AI's turns
 function moverMove(g) { return !g.found && g.hiderTurn() ? mlpAct(state.agents.mover, g.moverObservation()).action : 0; }
 
 function humanSeek(action) {               // grid steps: one key is one step for everyone
-  if (state.phase !== "play" || state.role !== "seek" || state.busy) return;
+  if (state.phase !== "play" || state.role !== "seek" || state.busy || state.paused) return;
   const lead = state.game, before = state.games.map((h) => h.hiderPos().pos.slice());
   const moves = state.games.map(moverMove);
   const res = lead.step(action, moves[0], moves.slice(1));
@@ -835,7 +998,7 @@ function humanSeek(action) {               // grid steps: one key is one step fo
 
 function aiSeekerStep() {                  // grid steps, you hide
   const lead = state.game;
-  if (state.phase !== "play") return;
+  if (state.phase !== "play" || state.paused) return;
   const { action, probs } = mlpAct(state.agents.seeker, state.obs);
   const own = lead.hiderTurn() ? state.pendingMove : 0;
   if (lead.hiderTurn()) state.pendingMove = 0;
@@ -848,7 +1011,7 @@ function aiSeekerStep() {                  // grid steps, you hide
 }
 
 function freeSeekTick() {                  // free roam, you seek: the AI hiders' turns
-  if (state.phase !== "play") return;
+  if (state.phase !== "play" || state.paused) return;
   const lead = state.game, w = lead.w;
   let heard = null;
   for (const g of state.games) {
@@ -865,7 +1028,7 @@ function freeSeekTick() {                  // free roam, you seek: the AI hiders
 }
 
 function freeShoot() {
-  if (state.phase !== "play" || state.role !== "seek" || state.move !== "free") return;
+  if (state.phase !== "play" || state.role !== "seek" || state.move !== "free" || state.paused) return;
   const now = performance.now();
   if (now - state.lastShot < 400) return;
   state.lastShot = now;
@@ -877,7 +1040,7 @@ function freeShoot() {
   shotBeam({ x: player.x, z: player.z, yaw: player.yaw });
   const left = state.games.filter((h) => !h.found).length;
   if (res.hit === "hider") { banner(left ? `Got one! ${left} still hiding.` : "Got them all!"); updateBodies(); }
-  else if (res.hit === "paint") { banner(`You burned ${res.burned} splats of paint.`); refreshStrokes(); }
+  else if (res.hit === "paint") { banner("You shot through some paint."); refreshStrokes(); }
   else banner(`Missed. ${RULES.ammo - lead.shots} pellets left.`);
   hud(); drawMap();
   if (!left) endRound();
@@ -885,7 +1048,7 @@ function freeShoot() {
 }
 
 function freeHideTick() {                  // free roam, you hide: the AI seeker's turn (it hears you move)
-  if (state.phase !== "play") return;
+  if (state.phase !== "play" || state.paused) return;
   const lead = state.game;
   const { action, probs } = mlpAct(state.agents.seeker, state.obs);
   const co = lead.others.map(moverMove), before = lead.others.map((o) => o.hiderPos().pos.slice());
@@ -911,9 +1074,7 @@ async function loadContAgents() {
   } catch (e) {
     state.contAgents = null;
   }
-  document.querySelector('#versions [data-ver="v2"]').hidden = !state.contAgents;
-  if (!state.contAgents) pressVersion("v1");
-  else $("agentinfo").textContent += ` Free-moving agents: ${state.contAgents.label}.`;
+  if (!state.contAgents) { setVersion("v1"); $("version").hidden = true; }
 }
 async function loadContWorld(key) {
   if (!state.contAgents || state.contWorlds[key]) return;
@@ -959,42 +1120,44 @@ function contSetup() {
   state.phase = "setup";
   state.cg.shape[0] = CSHAPES.indexOf(state.shape);
   contGames();
-  $("setupbox").hidden = false; $("sheetsetup").hidden = true; $("aiplan").hidden = true;
   renderShapes();
   clearBodies();
   if (scene) { updateBodies(); refreshStrokes(); seekerMarker.visible = false; }
-  const c = state.cg;
-  player.yaw = c.hyaw[0]; player.pitch = -0.25;
-  Object.assign(camGoal, { x: c.sx - 1.6 * Math.cos(player.yaw), y: EYE + 0.4, z: c.sz - 1.6 * Math.sin(player.yaw), yaw: player.yaw, pitch: -0.35 });
-  drawLegend(); drawMap(); hud(); drawContAI();
-  $("maptitle").textContent = "Map";
-  banner("Pick your shape, then start. Everyone begins at the entrance and you get a 6 second head start.");
+  player.yaw = VIEW_YAW; player.pitch = -0.2;
+  for (let d = 2.4; d > 0; d -= 0.2) {       // start a little way into the room: the entrance is too tight for the camera
+    const x = state.cg.sx + d * Math.cos(VIEW_YAW), z = state.cg.sz + d * Math.sin(VIEW_YAW);
+    if (canStand(x, z)) { setFloor(state.game, x, z); break; }
+  }
+  syncPerson();
+  $("setuptip").innerHTML = '<span class="fine"><kbd>WASD</kbd> walk, drag to look, <kbd>Space</kbd> climb</span><span class="coarse">Walk with the stick, drag to look</span>';
+  $("setuphelp").innerHTML = 'Walk around and match something in the room. <span class="fine">Press <kbd>P</kbd> to paint yourself.</span>';
+  if (freeCamActive()) freeCamera(1);
 }
-function contPreviewBody() {
-  const c = state.cg;
+function contPreviewBody() {                // a new shape, in the same place and with the same paint
+  const c = state.cg, w = state.worlds[state.apt], old = state.games[0], g = new Game(w, state.shapes[state.shape]);
   c.shape[0] = CSHAPES.indexOf(state.shape);
-  state.games[0].fig = state.shapes[state.shape];
+  g.reset(0, []); g.livePaint = false; g.splats.rgb.fill(0.92, 0, 3 * g.nBody);
+  g.free = old.free; g.others = old.others;
+  state.games[0] = state.game = g;
+  syncPerson();
+  if (c.painted[0]) { c.paint(0, c.paintDir[0]); paintVisual(g, 0); }
   clearBodies();
   if (scene) updateBodies();
 }
 function startContRound() {
   const c = state.cg;
   state.paintGate = [];
-  if (state.role === "hide") c.shape[0] = CSHAPES.indexOf(state.shape);
-  contGames();
-  $("setupbox").hidden = true;
-  if (state.role === "seek") Object.assign(player, { x: c.sx, z: c.sz, yaw: c.syaw, pitch: 0 });
-  else { player.yaw = c.hyaw[0]; player.pitch = -0.25; }
+  if (state.role === "seek") { contGames(); Object.assign(player, { x: c.sx, z: c.sz, yaw: VIEW_YAW, pitch: 0 }); }
   state.cam = state.role === "hide" ? "behind" : "eyes";
   state.movedDist = 0; state.lastShot = 0; state.phase = "head";
   clearBodies();
   if (scene) { updateBodies(); refreshStrokes(); }
-  drawLegend(); hud(); drawMap(); drawContAI();
+  hud(); drawMap(); drawContAI();
   placeCamera(true);
   if (freeCamActive()) freeCamera(1);
-  countdown("6", state.role === "seek" ? "Eyes closed. The hiders are hiding." : "Head start: hide before the seeker opens its eyes.");
-  banner(state.role === "seek" ? `${state.nHiders} free-moving AI hider${state.nHiders > 1 ? "s are" : " is"} running off to hide. They can climb walls and furniture and repaint themselves to match the room.`
-    : "Head start! Run and hide. The free-moving AI seeker is waiting at the entrance with its eyes closed.");
+  countdown("6", state.role === "seek" ? "Eyes closed. They are hiding." : "Hide before it opens its eyes.");
+  keyHints();
+  if (state.role === "seek" && matchMedia("(pointer: coarse) and (orientation: portrait)").matches) banner("Turn your phone sideways for a wider view.");
   stopTimers();
   state.timer = setInterval(contTick, CC.DT * 1000);
 }
@@ -1002,7 +1165,7 @@ function startContRound() {
 const AI_PAINT_GAP = 6;                    // ticks of 0.25 s, so 1.5 s
 function contTick() {
   const c = state.cg, lead = state.game, seek = state.role === "seek", A = state.contAgents;
-  if (!c || !(state.phase === "head" || state.phase === "play")) return;
+  if (!c || state.paused || !live()) return;
   if (seek) {
     c.sspeed = Math.min(CC.SEEK_SPEED, Math.hypot(player.x - c.sx, player.z - c.sz) / CC.DT);
     c.sx = player.x; c.sz = player.z; c.syaw = player.yaw;
@@ -1037,16 +1200,15 @@ function contTick() {
   state.contSense = { seek: o.seek, act: sAct };
   if (info.shot) shotBeam({ x: c.sx, z: c.sz, yaw: c.syaw });
   if (!seek && info.caught.length) banner(info.caught.includes(0) ? "The AI caught you!" : "The AI caught one of your teammates!");
-  else if (!seek && info.shot) banner(`The AI seeker fired and missed. ${c.ammo} pellets left.`);
+  else if (!seek && info.shot) banner("The seeker fired and missed.");
   if (state.phase === "head") {
     if (c.t >= CC.HEAD) {
       state.phase = "play"; countdown(null);
-      banner(seek ? `Go! Catch them with a shot from within 3 m. The shot sprays about 24 degrees either side of the crosshair. ${CC.AMMO} pellets.`
-        : "The AI seeker is moving. Stay out of its sight, climb somewhere, or press P to repaint yourself.");
-    } else countdown(String(Math.ceil((CC.HEAD - c.t) * CC.DT)), seek ? "Eyes closed. The hiders are hiding." : "Head start: hide before the seeker opens its eyes.");
+      banner(seek ? "Go! Get within 3 m to catch one." : "The seeker is moving.");
+    } else countdown(String(Math.ceil((CC.HEAD - c.t) * CC.DT)), seek ? "Eyes closed. They are hiding." : "Hide before it opens its eyes.");
   }
   if (scene) { updateBodies(); placeCamera(); }
-  hud(); drawMap(); drawContAI();
+  hud(); drawMap(); drawContAI(); record();
   if (info.done || (!seek && !c.alive[0])) endRound();
 }
 
@@ -1059,7 +1221,7 @@ function contShoot() {
   shotBeam({ x: player.x, z: player.z, yaw: player.yaw });
   if (k >= 0) state.games[k].found = true;
   const left = state.games.filter((h) => !h.found).length;
-  banner(k >= 0 ? (left ? `Got one! ${left} still hiding.` : "Got them all!") : `Missed. ${c.ammo} pellets left.`);
+  if (k >= 0) banner(`Got one! ${left} still hiding.`); else aimHint();
   if (scene) updateBodies();
   hud(); drawMap();
   if (!left) endRound();
@@ -1073,7 +1235,7 @@ function contPaintPerson() {
   c.paint(0, yaw);
   paintVisual(g, 0);
   if (scene) updateBodies();
-  banner(`You repainted your body to match the room as seen from ${state.cam !== "eyes" ? "your camera" : "the AI seeker"}.`);
+  banner(`Repainted to match the room, as seen from ${state.cam !== "eyes" ? "your camera" : "the AI seeker"}.`);
 }
 
 // what the free-moving seeker senses: 16 feeler rays, how much each hider stands out in its 9 view slices, hearing
@@ -1116,9 +1278,9 @@ function drawContAI() {
   ctx.fillStyle = "#c1bed1"; ctx.font = "500 11px 'Spline Sans Mono', monospace";
   ctx.fillText("1 m rings", 8, 16);
   const act = state.contSense?.act;
-  $("probs").innerHTML = act ? `<div>shoot ${(act.probs[1] * 100).toFixed(0)}%<span class="bar"><i style="width:${act.probs[1] * 100}%"></i></span></div>` +
-    `<div>forward ${act.mean[0].toFixed(2)}</div><div>sideways ${act.mean[1].toFixed(2)}</div><div>turn ${act.mean[2].toFixed(2)}</div>` : "";
-  $("aicaption").textContent = !hints ? "While you seek, this only shows the walls around you, the way the AI seeker feels them with 16 rays. Where hiders stand out appears here when the round ends." : "No pictures here. The free-moving seeker feels the walls with 16 rays (blue lines), notices a hider by how much it stands out from the room behind it (orange slices: brighter means easier to see), and hears footsteps within 4 m (green).";
+  $("probs").innerHTML = act ? `<div>shoot ${(act.probs[1] * 100).toFixed(0)}%<span class="bar"><i style="width:${act.probs[1] * 100}%"></i></span></div>` : "";
+  $("aicaption").textContent = state.role === "seek" ? "This is all an AI seeker gets: 16 distances to the walls, and how much something stands out."
+    : "What the AI seeker senses: walls (blue), anything that stands out (orange) and footsteps (green).";
 }
 
 // ------------------------------------------------------------------ input
@@ -1126,9 +1288,18 @@ const KEYMOVE = { w: 7, e: 8, d: 1, c: 2, x: 3, z: 4, a: 5, q: 6, s: 0, r: 9, f:
 const GAME_KEYS = ["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright", " ", "shift", "r", "f", "p"];
 window.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.metaKey || e.ctrlKey) return;
-  const k = e.key.toLowerCase(), live = state.phase === "play" || state.phase === "head";
+  const k = e.key.toLowerCase(), on = live();
+  if (k === "escape") {
+    if (state.paused) resume(); else if (on) pause(); else if (state.rep) closeReplay();
+    return;
+  }
+  if (state.paused) return;
+  if (on && !e.repeat && k === "v") { toggleAI(); return; }
+  if (on && !e.repeat && k === "m") { toggleMap(); return; }
   if (state.move === "free") {
-    if (!live) return;
+    if (!on && !scouting()) return;
+    if (scouting() && k === " " && e.target.closest?.("button")) return;      // Space presses the button you tabbed to
+    if (on && !e.repeat && k === "c") { toggleCam(); return; }
     if (GAME_KEYS.includes(k)) e.preventDefault();
     keys.add(k);
     if (e.repeat) return;
@@ -1143,7 +1314,7 @@ window.addEventListener("keydown", (e) => {
   if (state.role === "seek" && state.phase === "play") {
     const a = { arrowup: FORWARD, w: FORWARD, arrowleft: LEFT, a: LEFT, arrowright: RIGHT, d: RIGHT, " ": SHOOT }[k];
     if (a !== undefined) { e.preventDefault(); humanSeek(a); }
-  } else if (state.role === "hide" && live) {
+  } else if (state.role === "hide" && on) {
     if (k === "p") { e.preventDefault(); livePaint(); }
     else if (k in KEYMOVE) { e.preventDefault(); queueMove(KEYMOVE[k]); }
   }
@@ -1159,18 +1330,20 @@ function queueMove(m) {
 
 // mouse: click the view to lock the mouse (or drag to look if the browser refuses); click again to shoot
 const lookBy = (dx, dy) => { player.yaw += dx * 0.0025; player.pitch = Math.max(-1.2, Math.min(1.2, player.pitch - dy * 0.0025)); };
+const PANELS = "button, #joy, #setup, #over, #replay, #pausebox, #mapbox";
 let drag = null;
 stage.addEventListener("mousedown", (e) => {
-  if (state.move !== "free" || !(state.phase === "play" || state.phase === "head") || e.target.closest("button, .joy, .over")) return;
+  if (state.move !== "free" || state.paused || !(live() || scouting()) || e.target.closest(PANELS)) return;
+  if (scouting()) { drag = { x: e.clientX, y: e.clientY, moved: 0 }; return; }
   if (document.pointerLockElement === stage) { if (state.role === "seek" && e.button === 0) freeShoot(); return; }
-  drag = { x: e.clientX, y: e.clientY };
-  try { const p = stage.requestPointerLock?.(); p?.catch?.(() => {}); } catch (err) { /* drag to look instead */ }
+  drag = { x: e.clientX, y: e.clientY, moved: 0 };
+  lockMouse();
 });
 document.addEventListener("mousemove", (e) => {
   if (document.pointerLockElement === stage) lookBy(e.movementX, e.movementY);
-  else if (drag) { lookBy(e.clientX - drag.x, e.clientY - drag.y); drag = { x: e.clientX, y: e.clientY }; }
+  else if (drag) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; lookBy(dx, dy); drag = { x: e.clientX, y: e.clientY, moved: drag.moved + Math.hypot(dx, dy) }; }
 });
-document.addEventListener("mouseup", () => { drag = null; });
+document.addEventListener("mouseup", () => { if (drag && noLock && drag.moved < 5) freeShoot(); drag = null; });
 
 // touch: joystick on the left, drag anywhere else to look
 const joyEl = $("joy");
@@ -1187,7 +1360,7 @@ function joyMove(e) {
   joyEl.firstElementChild.style.transform = `translate(${x * R * 0.6}px, ${y * R * 0.6}px)`;
 }
 stage.addEventListener("pointerdown", (e) => {
-  if (e.pointerType !== "touch" || e.target.closest("button, .joy, .over") || state.move !== "free") return;
+  if (e.pointerType !== "touch" || e.target.closest(PANELS) || state.move !== "free") return;
   lookTouch = { id: e.pointerId, x: e.clientX, y: e.clientY };
 });
 stage.addEventListener("pointermove", (e) => {
@@ -1195,26 +1368,26 @@ stage.addEventListener("pointermove", (e) => {
   lookBy((e.clientX - lookTouch.x) * 1.6, (e.clientY - lookTouch.y) * 1.6);
   lookTouch.x = e.clientX; lookTouch.y = e.clientY;
 });
-stage.addEventListener("pointerup", (e) => { if (lookTouch && e.pointerId === lookTouch.id) lookTouch = null; });
-$("tshoot").addEventListener("click", freeShoot);
-$("tjump").addEventListener("click", jump);
-$("tpaint").addEventListener("click", livePaint);
-$("trun").addEventListener("click", () => { player.run = !player.run; $("trun").setAttribute("aria-pressed", player.run); });
+for (const ev of ["pointerup", "pointercancel"]) stage.addEventListener(ev, (e) => { if (lookTouch && e.pointerId === lookTouch.id) lookTouch = null; });
+// pointerdown, not click: a second finger never gets a click, so you could not shoot while walking
+$("tshoot").addEventListener("pointerdown", freeShoot);
+$("tjump").addEventListener("pointerdown", jump);
+$("tpaint").addEventListener("pointerdown", livePaint);
+$("trun").addEventListener("pointerdown", () => { player.run = !player.run; $("trun").setAttribute("aria-pressed", player.run); });
 
 $("seekpad").addEventListener("click", (e) => { const b = e.target.closest("[data-act]"); if (b) humanSeek(+b.dataset.act); });
 $("hpad").innerHTML = [[6, "↖ Q"], [7, "↑ W"], [8, "↗ E"], [5, "← A"], [0, "stay S"], [1, "→ D"], [4, "↙ Z"], [3, "↓ X"], [2, "↘ C"]]
   .map(([m, t]) => `<button type="button" data-mv="${m}">${t}</button>`).join("");
 $("hidepad").addEventListener("click", (e) => {
   const b = e.target.closest("[data-mv]");
-  if (b && (state.phase === "play" || state.phase === "head")) queueMove(+b.dataset.mv);
+  if (b && live() && !state.paused) queueMove(+b.dataset.mv);
   if (e.target.closest("#hpaint")) livePaint();
 });
-document.addEventListener("click", (e) => {        // AI speed, for both kinds of movement
+document.addEventListener("click", (e) => {        // AI speed (v1)
   const sp = e.target.closest("[data-speed]");
   if (!sp) return;
-  const box = sp.closest("#hidepad, #freehelp"), v = +sp.dataset.speed;
-  box.querySelectorAll("[data-speed]").forEach((x) => x.setAttribute("aria-pressed", x === sp));
-  if (box.id === "hidepad") state.speed = v; else state.tickMs = v;
+  document.querySelectorAll("[data-speed]").forEach((x) => x.setAttribute("aria-pressed", x === sp));
+  state.speed = +sp.dataset.speed;
   if (state.timer && state.phase === "play") { stopTimers(); beginPlayTimer(); }
 });
 function beginPlayTimer() {
@@ -1225,11 +1398,6 @@ $("camtoggle").addEventListener("click", () => {
   state.cam = state.cam === "eyes" ? "above" : "eyes";
   $("camtoggle").textContent = state.cam === "eyes" ? "Camera: AI's eyes" : "Camera: above you";
   if (state.game) placeCamera();
-});
-$("camtoggle2").addEventListener("click", () => {
-  state.cam = state.cam === "eyes" ? "behind" : "eyes";
-  $("camtoggle2").textContent = state.cam === "eyes" ? "Camera: AI's eyes" : "Camera: behind you";
-  if (state.game) placeCamera(true);
 });
 $("compass").addEventListener("click", (e) => {
   const b = e.target.closest("[data-o]");
@@ -1270,7 +1438,8 @@ $("aiplan").addEventListener("click", () => {
   banner(`The AI hider would hide ${KIND_NAMES[w.spot_kind[spot]]} as a ${SHAPE_NAMES[state.shape]}${sheets ? ` with ${sheets} sheet${sheets > 1 ? "s" : ""}` : ""}.`);
 });
 $("startround").addEventListener("click", () => {
-  if (state.brain === "cont") { startContRound(); return; } state.plan = { spot: state.game.spot, strokes: setupStrokes(), shape: state.shape }; startPlay(); });
+  if (state.brain === "cont") { startContRound(); document.activeElement?.blur(); lockMouse(); return; }
+  state.plan = { spot: state.game.spot, strokes: setupStrokes(), shape: state.shape }; startPlay(); });
 map.addEventListener("click", (e) => {
   if (state.phase !== "setup") return;
   const r = map.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * map.width, pz = ((e.clientY - r.top) / r.height) * map.height;
@@ -1283,30 +1452,37 @@ map.addEventListener("click", (e) => {
   }
   if (best >= 0 && bd < 30) { state.game.spot = best; state.farStrokes = []; renderSetup(); }
 });
-const pick = (group, attr, set) => $(group).addEventListener("click", (e) => {
-  const b = e.target.closest(`[data-${attr}]`); if (!b) return;
-  document.querySelectorAll(`#${group} [data-${attr}]`).forEach((x) => x.setAttribute("aria-pressed", x === b));
-  set(b.dataset[attr]);
-});
-pick("roles", "role", (v) => { state.role = v; });
 // v1 = grid steps against the grid agents, v2 = free roam against the free-moving agents; always 3 hiders, furnished home
-function setVersion(v) { state.version = v; state.brain = v === "v2" ? "cont" : "grid"; state.move = v === "v2" ? "free" : "grid"; state.nHiders = 3; }
-function pressVersion(v) { setVersion(v); document.querySelectorAll("#versions [data-ver]").forEach((x) => x.setAttribute("aria-pressed", x.dataset.ver === v)); }
-pick("versions", "ver", (v) => setVersion(v));
+function setVersion(v) {
+  state.version = document.body.dataset.ver = v; state.brain = v === "v2" ? "cont" : "grid"; state.move = v === "v2" ? "free" : "grid"; state.nHiders = 3;
+  const [seek, hide] = document.querySelectorAll("#roles span"), two = v === "v2";
+  seek.textContent = two ? "Three AI hiders have painted themselves to match the room. Find them in 64 seconds." : `Find three AI hiders in ${RULES.max_steps} steps. They only move when you do.`;
+  hide.textContent = two ? "Pick a shape, paint yourself, and stay out of sight of the AI seeker." : "Pick a spot on the map, put up paint, and wait for the AI seeker.";
+  $("about").textContent = two ? "Both sides learned by playing each other. Nobody told them where to hide or look." : "The first version: early agents that move in half-metre steps.";
+  $("version").textContent = two ? "Play the first version, one step at a time" : "Back to the newest version";
+}
+$("version").addEventListener("click", () => setVersion(state.version === "v2" ? "v1" : "v2"));
 setVersion("v2");
-$("go").addEventListener("click", newRound);
-$("newround").addEventListener("click", () => {
-  stopTimers(); state.phase = "start"; countdown(null); $("over").hidden = true;
-  if (document.pointerLockElement) document.exitPointerLock?.();
-  $("start").hidden = false; banner(""); menuCamera(false);
+$("roles").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (!state.ready) { state.queued = b.dataset.role; $("loadnote").textContent = `You ${state.queued}. Starting as soon as the apartment loads`; return; }
+  state.role = b.dataset.role;
+  b.blur();
+  newRound();
+  if (live()) lockMouse();
 });
 
 // ------------------------------------------------------------------ boot
 const has3D = setup3D();
 if (!has3D) useFlat();
-await loadAgents();
-await loadContAgents();
-await loadApartment(state.apt);
+if (matchMedia("(pointer: coarse), (max-width: 1000px)").matches) state.showAI = false;
+try {
+  await Promise.all([loadAgents(), loadContAgents()]);
+  await loadApartment(state.apt);
+} catch (e) {
+  console.error(e);
+  $("loadnote").textContent = "The apartment did not load. Reload the page to try again.";
+}
 requestAnimationFrame(loop);
 window.__game = state;   // for testing
 window.__debug = { state, contTick, contShoot, afterStep, refreshStrokes, player, keys, freeShoot, jump, livePaint, crawl, beginPlay, endRound, bodyYaw, bodyKeys };
