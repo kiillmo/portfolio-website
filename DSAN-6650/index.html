@@ -8,9 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Instrument+Serif:ital@0;1&family=Spline+Sans:wght@400;500;600&family=Spline+Sans+Mono:wght@500&display=swap">
 <style>
-/* Two surfaces, on purpose. The menu is a sheet of warm paper laid over the live 3D scan (Spatia's paper, cobalt
-   ink and orange action). The game itself is dark, because you play it inside a dim scanned room. Cards, chips and
-   6 px corners follow the quiet gallery style of inspora.design: flat fills, no shadows, the selected chip solid. */
+/* Two surfaces: warm paper for everything you read, a dark night for the scan you play in. */
 :root {
   /* game (dark) */
   --night: #181b2a;
@@ -47,227 +45,319 @@ html, body { height: 100%; }
 body { background: var(--night); color: var(--text); font-family: var(--body); font-size: 14px; line-height: 1.45; margin: 0; }
 body:has(#start:not([hidden])) { overflow: hidden; }
 
-/* ---------------------------------------------------------------- game layout */
-.app { height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: auto minmax(0, 1fr);
-  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 12px; gap: 12px; box-sizing: border-box; }
-body:has(#start:not([hidden])) .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100dvh; padding: 0; gap: 0; }
-body:has(#start:not([hidden])) .rail, body:has(#start:not([hidden])) .top { display: none; }
-body:has(#start:not([hidden])) .stage { border: 0; border-radius: 0; }
-.top { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-width: 0; }
-.wordmark { font: 800 22px/1 var(--display); text-transform: uppercase; letter-spacing: 0.01em; margin: 0; white-space: nowrap; }
-.wordmark em { font: italic 400 19px/1 var(--serif); text-transform: none; color: var(--ink-d); letter-spacing: 0; margin-left: 4px; }
-.tag { font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; }
-.top .spacer { flex: 1; }
-
+/* ---------------------------------------------------------------- buttons and small parts */
 button { font: 500 13px var(--body); color: var(--text); background: var(--panel-2); border: 1px solid transparent; border-radius: 6px; padding: 7px 12px; cursor: pointer; }
 button:hover { background: #363a5c; }
 button:disabled { cursor: default; opacity: 0.6; }
-button:focus-visible { outline: 2px solid var(--ink-d); outline-offset: 2px; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--ink-d); outline-offset: 2px; }
 button.primary { background: var(--orange); color: var(--on-orange); font-weight: 600; }
 button.primary:hover { background: var(--orange-hi); }
-button.ghost { background: transparent; border-color: var(--line); }
-button.ghost:hover { border-color: var(--muted); background: transparent; }
 button[aria-pressed="true"] { background: var(--ink-d); color: var(--night); }
+kbd { font: 11px var(--mono); background: var(--panel-2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--text); }
+.small { font-size: 12.5px; color: var(--muted); }
+.row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
-.stage { position: relative; min-height: 0; min-width: 0; border-radius: 6px; overflow: hidden; background: var(--night-2); border: 1px solid var(--line); }
+/* ---------------------------------------------------------------- the game: the scan fills the window and
+   everything else floats on it (scoreboard top left, buttons top right, map bottom right, keys bottom left) */
+.app { position: fixed; inset: 0; }
+.stage { position: absolute; inset: 0; overflow: hidden; background: var(--night-2); }
 #view, #fallback { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #fallback { object-fit: contain; }
-.hud { position: absolute; left: 12px; top: 12px; right: 12px; display: flex; gap: 6px; flex-wrap: wrap; pointer-events: none; }
-.chip { font-family: var(--mono); font-size: 12px; background: rgba(17, 19, 31, 0.78); border: 1px solid rgba(236, 234, 244, 0.1); padding: 4px 9px; border-radius: 999px; font-variant-numeric: tabular-nums; }
-.chip b { color: var(--orange); font-weight: 500; }
+#stage.locked { cursor: none; }
+
+.top { position: absolute; z-index: 8; top: calc(14px + env(safe-area-inset-top, 0px)); right: max(14px, env(safe-area-inset-right, 0px)); display: flex; gap: 8px; align-items: center; }
+.top .wordmark, .top .tag { display: none; }
+.top button { min-height: 40px; background: var(--paper); color: var(--text-p); font: 500 13px var(--body); display: inline-flex; align-items: center; gap: 6px; }
+.top button:hover { background: var(--paper-3); }
+.top button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.top kbd { background: var(--paper-2); border-color: var(--line-p); color: var(--text-p); }
+.top button[aria-pressed="true"] kbd { background: transparent; color: var(--paper); border-color: rgba(246, 243, 235, 0.4); }
+
+/* scoreboard */
+.hud { position: absolute; z-index: 3; left: max(14px, env(safe-area-inset-left, 0px)); top: calc(14px + env(safe-area-inset-top, 0px)); display: flex; flex-wrap: wrap; max-width: calc(100% - 330px); background: var(--paper); color: var(--text-p); border-radius: 6px; overflow: hidden; pointer-events: none; }
+.hud:empty { display: none; }
+.hud .stat { background: none; border-radius: 0; align-content: center; padding: 8px 14px 9px; border-left: 1px solid var(--line-p); display: grid; gap: 2px; min-width: 52px; }
+.hud .stat:first-child { border-left: 0; }
+.hud .stat b { font: 800 30px/1 var(--display); font-variant-numeric: tabular-nums; color: var(--text-p); }
+.hud .stat b.hot { color: var(--orange); }
+.hud .stat span { font: 500 10px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted-p); white-space: nowrap; }
+
 .cross { position: absolute; left: 50%; top: 50%; width: 44%; height: 100%; transform: translate(-50%, -50%); pointer-events: none; border-left: 1px dashed rgba(255, 90, 45, 0.3); border-right: 1px dashed rgba(255, 90, 45, 0.3); }
 .cross::after { content: ""; position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; border: 2px solid var(--orange); }
 .noise { position: absolute; left: 50%; top: 50%; width: 180px; height: 180px; margin: -90px 0 0 -90px; pointer-events: none; opacity: 0; transition: opacity 0.6s; }
 .noise.on { opacity: 1; transition: none; }
 .noise i { position: absolute; left: 50%; top: 0; width: 0; height: 0; margin-left: -12px; border-left: 12px solid transparent; border-right: 12px solid transparent; border-bottom: 20px solid var(--ink-d); transform-origin: 12px 90px; }
-.banner { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); width: max-content; max-width: min(560px, calc(100% - 32px)); box-sizing: border-box; text-align: center; background: rgba(17, 19, 31, 0.88); border: 1px solid var(--line); border-radius: 6px; padding: 10px 16px; font-size: 14px; }
-.banner:empty { display: none; }
-.countdown { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 4px; pointer-events: none; z-index: 4; }
+
+/* messages: they fade after a few seconds so they never sit on the view for long */
+.banner { position: absolute; z-index: 4; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); width: max-content; max-width: min(560px, calc(100% - 32px)); box-sizing: border-box; text-align: center; background: var(--ink); color: var(--paper); border-radius: 6px; padding: 11px 18px; font-size: 14.5px; transition: opacity 0.5s; pointer-events: none; }
+.banner:empty, .banner.faded { opacity: 0; }
+body[data-phase="setup"] .banner { top: calc(84px + env(safe-area-inset-top, 0px)); bottom: auto; }
+body:has(#over:not([hidden])) .banner { display: none; }
+.countdown { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 4px; pointer-events: none; z-index: 6; }
 .countdown.dark { background: #0b0c14; }               /* eyes closed means nothing shows through */
 .countdown b { font: 800 clamp(72px, 14vw, 150px)/0.9 var(--display); color: var(--orange); }
-.countdown span { font: italic 400 22px/1.2 var(--serif); color: var(--text); padding: 0 16px; }
+.countdown span { font: italic 400 26px/1.2 var(--serif); color: var(--text); padding: 0 16px; }
 
-.rail { min-height: 0; min-width: 0; overflow-y: auto; display: grid; gap: 10px; align-content: start; }
-.box { background: var(--panel); border-radius: 6px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
-.box h3 { margin: 0; font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
-#map { width: 100%; aspect-ratio: 1; background: var(--night-2); border-radius: 4px; touch-action: manipulation; }
+/* panels on the paper surface */
+.box { background: var(--paper); color: var(--text-p); border-radius: 8px; padding: 12px; display: grid; gap: 10px; min-width: 0; color-scheme: light; }
+.box h3 { margin: 0; font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink); }
+.box .small, .box .legend, .box .probs { color: var(--muted-p); }
+.box button { background: var(--paper-3); color: var(--text-p); }
+.box button:hover { background: #d8d2c2; }
+.box button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.box button.primary { background: var(--orange); color: var(--on-orange); }
+.box button.primary:hover { background: var(--orange-hi); }
+.box kbd { background: var(--paper-2); border-color: var(--line-p); color: var(--text-p); }
+
+/* right column: AI view (toggle with V) over the map (toggle with M) */
+.rail { position: absolute; z-index: 5; right: max(14px, env(safe-area-inset-right, 0px)); bottom: calc(14px + env(safe-area-inset-bottom, 0px)); width: 260px; max-height: calc(100% - 90px); overflow-y: auto; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; }
+#aibox { display: none; }
+body.show-ai #aibox { display: grid; }
+body.hide-map:not([data-phase="setup"]):not([data-phase="over"]) #mapbox { display: none; }
+body[data-phase="over"] .rail, body[data-phase="setup"] .rail { width: 340px; }
+#map { width: 100%; aspect-ratio: 1; background: var(--night-2); border-radius: 4px; touch-action: manipulation; display: block; }
+#aiview { width: 100%; aspect-ratio: 4 / 3; image-rendering: pixelated; border-radius: 4px; background: #000; display: block; }
 #aiview.radar { image-rendering: auto; }
-#aiview { width: 100%; aspect-ratio: 4 / 3; image-rendering: pixelated; border-radius: 4px; background: #000; }
-.probs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font: 11px var(--mono); color: var(--muted); }
+.probs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font: 11px var(--mono); }
 .probs div { display: grid; gap: 3px; }
-.probs .bar { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; }
-.probs .bar i { display: block; height: 100%; background: var(--ink-d); width: 0; }
+.probs .bar { height: 6px; background: var(--paper-3); border-radius: 3px; overflow: hidden; }
+.probs .bar i { display: block; height: 100%; background: var(--ink); width: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; box-shadow: 0 0 0 1px rgba(24, 27, 42, 0.35); }
+
+/* bottom left: keys (and the step buttons in v1) */
+#controls { position: absolute; z-index: 4; left: max(14px, env(safe-area-inset-left, 0px)); bottom: calc(14px + env(safe-area-inset-bottom, 0px)); width: min(300px, calc(100% - 330px)); box-sizing: border-box; }
+#controls h3 { display: none; }
+.keys { margin: 0; display: grid; gap: 5px; font-size: 13px; color: var(--muted-p); }
 .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .pad button { padding: 10px 0; font-family: var(--mono); }
-.row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: var(--muted); }
-.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+body[data-phase="over"] #controls, body[data-phase="setup"] #controls { display: none; }
+
+/* hider setup: pick a shape along the bottom while you look at the room */
+#setupbox { position: absolute; z-index: 5; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); width: min(720px, calc(100% - 400px)); max-height: calc(100% - 180px); overflow-y: auto; box-sizing: border-box; }
+#shapes { display: flex; flex-wrap: wrap; gap: 6px; }
+#shapes button { flex: 1 1 90px; min-height: 48px; font: 700 18px var(--display); text-transform: uppercase; letter-spacing: 0.03em; }
+#startround { font: 800 20px var(--display); text-transform: uppercase; letter-spacing: 0.03em; padding: 12px 18px; }
 .compass { display: grid; grid-template-columns: repeat(3, 44px); gap: 4px; justify-content: start; }
 .compass button { height: 44px; padding: 0; font-size: 16px; }
-.compass button.blend { background: #1d3a30; border-color: var(--blend); color: var(--blend); }
-.compass button.loud { background: #44200f; border-color: var(--orange); color: var(--orange); }
-.compass button.body { background: #2a3154; border-color: var(--ink-d); color: var(--ink-d); }
-.small { font-size: 12.5px; color: var(--muted); }
-#shapes { display: flex; flex-wrap: wrap; gap: 6px; }
-.touch { position: absolute; inset: auto 0 0 0; height: 0; pointer-events: none; }
-.joy { position: absolute; left: max(18px, env(safe-area-inset-left, 0px)); bottom: 70px; width: 120px; height: 120px; border-radius: 50%; border: 1px solid rgba(236, 234, 244, 0.2); background: rgba(17, 19, 31, 0.4); pointer-events: auto; touch-action: none; }
-.joy i { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%; background: rgba(236, 234, 244, 0.38); }
-.tbtns { position: absolute; right: max(18px, env(safe-area-inset-right, 0px)); bottom: 70px; display: grid; gap: 10px; pointer-events: auto; }
-.tbtns button { width: 76px; height: 56px; border-radius: 12px; background: rgba(17, 19, 31, 0.66); font: 700 15px var(--display); text-transform: uppercase; letter-spacing: 0.04em; }
-.tbtns button.primary { background: var(--orange); }
-#stage.locked { cursor: none; }
-@media (pointer: fine) { .touch { display: none; } }
-kbd { font: 11px var(--mono); background: var(--panel-2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--text); }
-
-/* ---------------------------------------------------------------- start menu: a paper sheet over the live scan */
-.start { position: fixed; inset: 0; z-index: 30; overflow-y: auto; overscroll-behavior: contain; }
-.sheet { width: min(540px, 100%); background: var(--paper); color: var(--text-p); min-height: 100%; display: flex; flex-direction: column; box-sizing: border-box; color-scheme: light; }
-.sheet-body { flex: 1; padding: 28px 28px 24px; padding-left: max(28px, env(safe-area-inset-left, 0px)); display: grid; gap: 22px; align-content: start; }
-.kicker { margin: 0; font: 500 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink); display: flex; gap: 10px; flex-wrap: wrap; }
-.kicker span + span::before { content: "/"; margin-right: 10px; color: var(--line-p); }
-.title { margin: 0; font: 800 clamp(60px, 9vw, 104px)/0.86 var(--display); text-transform: uppercase; letter-spacing: -0.01em; color: var(--text-p); }
-.title .amp { color: var(--orange); }
-.title em { display: block; margin-top: 10px; font: italic 400 clamp(26px, 3.2vw, 34px)/1.05 var(--serif); text-transform: none; letter-spacing: 0; color: var(--ink); }
-.lede { margin: 0; font-size: 15.5px; line-height: 1.55; color: var(--muted-p); max-width: 46ch; }
-.lede b { color: var(--text-p); font-weight: 500; }
-.specs { margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line-p); border-bottom: 1px solid var(--line-p); }
-.specs div { padding: 10px 0 10px 12px; border-left: 1px solid var(--line-p); min-width: 0; }
-.specs div:first-child { border-left: 0; padding-left: 0; }
-.specs dt { font: 800 28px/1 var(--display); color: var(--text-p); }
-.specs dd { margin: 3px 0 0; font: 500 10.5px/1.3 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-p); }
-.group { display: grid; gap: 8px; }
-.group > .label { font: 500 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted-p); }
-.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.choices.compact { grid-template-columns: repeat(2, max-content); }
-.sheet .choice { text-align: left; padding: 12px 14px; border-radius: 6px; display: grid; gap: 3px; align-content: start; background: var(--paper-2); color: var(--text-p); border: 1px solid transparent; }
-.sheet .choice:hover { background: var(--paper-3); }
-.sheet .choice strong { font: 700 20px/1.05 var(--display); text-transform: uppercase; letter-spacing: 0.01em; }
-.sheet .choice span { color: var(--muted-p); font-size: 12.5px; line-height: 1.4; }
-.sheet .choice[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
-.sheet .choice[aria-pressed="true"] span { color: var(--lilac); }
-.sheet .choices.compact .choice { padding: 9px 16px; }
-.sheet .choice:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
-.how { border-top: 1px solid var(--line-p); padding-top: 14px; }
-.how summary { cursor: pointer; font: 700 18px var(--display); text-transform: uppercase; letter-spacing: 0.02em; color: var(--text-p); list-style: none; display: flex; justify-content: space-between; align-items: center; }
-.how summary::-webkit-details-marker { display: none; }
-.how summary::after { content: "+"; font: 500 20px var(--mono); color: var(--ink); }
-.how[open] summary::after { content: "\2212"; }
-.how ul { margin: 10px 0 0; padding-left: 18px; color: var(--muted-p); display: grid; gap: 6px; font-size: 13.5px; }
-.how ul b { color: var(--text-p); font-weight: 500; }
-.sheet kbd { background: var(--paper); border-color: var(--line-p); color: var(--text-p); }
-.sheet-foot { z-index: 1; position: sticky; bottom: 0; background: var(--paper); border-top: 1px solid var(--line-p); padding: 12px 28px calc(14px + env(safe-area-inset-bottom, 0px)); padding-left: max(28px, env(safe-area-inset-left, 0px)); display: grid; gap: 10px; }
-.progress { height: 3px; background: var(--paper-3); border-radius: 2px; overflow: hidden; }
-.progress i { display: block; height: 100%; width: 0; background: var(--ink); transition: width 0.2s; }
-#go { width: 100%; padding: 14px 18px; border-radius: 6px; font: 800 26px/1 var(--display); text-transform: uppercase; letter-spacing: 0.03em; display: flex; justify-content: space-between; align-items: center; }
-#go::after { content: "\2192"; font: 500 24px var(--mono); }
-#go:disabled { background: var(--paper-3); color: var(--muted-p); opacity: 1; }
-#go:disabled::after { content: ""; }
-.foot-note { margin: 0; font: 500 11px var(--mono); color: var(--muted-p); letter-spacing: 0.04em; }
-.progress:has(+ #go:not(:disabled)) { display: none; }
-.coarse { display: none; }
-@media (pointer: coarse) { .coarse { display: inline; } .fine { display: none; } }
-.agents { margin: 0; font: 500 11px/1.5 var(--mono); color: var(--muted-p); letter-spacing: 0.04em; }
-.peek { position: fixed; right: max(18px, env(safe-area-inset-right, 0px)); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); z-index: 31; pointer-events: none; display: flex; gap: 8px; align-items: center; font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text); background: rgba(17, 19, 31, 0.7); padding: 6px 10px; border-radius: 999px; }
-.peek i { width: 7px; height: 7px; border-radius: 50%; background: var(--orange); animation: blink 1.6s ease-in-out infinite; }
-@keyframes blink { 50% { opacity: 0.25; } }
-
-/* ---------------------------------------------------------------- narrow screens */
-@media (max-width: 860px) {
-  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(300px, 62svh) auto; height: auto; min-height: 100%; }
-  body:has(#start:not([hidden])) .app { height: 100dvh; grid-template-rows: minmax(0, 1fr); min-height: 0; }
-  .rail { overflow: visible; }
-  .start { padding-top: 30svh; }
-  .sheet { border-radius: 14px 14px 0 0; min-height: 70svh; }
-  .sheet-body { padding: 22px 16px 20px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-  .sheet-foot { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-  .peek { top: calc(12px + env(safe-area-inset-top, 0px)); bottom: auto; right: max(16px, env(safe-area-inset-right, 0px)); }
-}
-@media (max-width: 420px) {
-  .choices { grid-template-columns: 1fr; }
-  .choices.compact { grid-template-columns: repeat(2, max-content); }
-  .specs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .specs div:nth-child(3) { border-left: 0; padding-left: 0; }
-  .specs div:nth-child(n + 3) { border-top: 1px solid var(--line-p); }
-}
-
-/* ---------------------------------------------------------------- game screen, redesigned (Dec 2): the scan fills the
-   screen edge to edge; everything you read sits on the same warm paper as the menu, so the game and the menu are one
-   object. Paper column on the right (top on phones), a paper scoreboard over the view, ink toasts, a round-over card. */
-.app { grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "stage top" "stage rail"; padding: 0; gap: 0; }
-body:has(#start:not([hidden])) .app { grid-template-areas: "stage"; }
-.stage { grid-area: stage; border: 0; border-radius: 0; }
-.top { grid-area: top; background: var(--paper); color: var(--text-p); padding: 16px 18px 14px; padding-right: max(18px, env(safe-area-inset-right, 0px)); border-bottom: 1px solid var(--line-p); gap: 6px 10px; color-scheme: light; }
-.top .wordmark { font: 800 30px/0.9 var(--display); color: var(--text-p); width: 100%; order: -1; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.top .wordmark .amp { color: var(--orange); }
-.top .wordmark em { font: italic 400 20px/1 var(--serif); color: var(--ink); margin: 0; }
-.top .tag { color: var(--muted-p); font-size: 11px; }
-.rail { grid-area: rail; background: var(--paper); color: var(--text-p); padding: 14px 18px 18px; padding-right: max(18px, env(safe-area-inset-right, 0px)); gap: 12px; color-scheme: light; }
-.rail .box { background: #fcfaf4; border: 1px solid var(--line-p); padding: 14px; }
-.rail .box h3 { color: var(--ink); font-size: 11px; }
-.rail .small, .rail .legend, .rail .probs { color: var(--muted-p); }
-.rail .legend i { box-shadow: 0 0 0 1px rgba(24, 27, 42, 0.35); }
-.rail .probs .bar { background: var(--paper-3); }
-.rail .probs .bar i { background: var(--ink); }
-#map, #aiview { border-radius: 4px; }
-.rail button, .top button { background: var(--paper-3); color: var(--text-p); border: 1px solid transparent; }
-.rail button:hover, .top button:hover { background: #d8d2c2; }
-.rail button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
-.rail button.primary, .top button.primary { background: var(--orange); color: var(--on-orange); }
-.rail button.primary:hover { background: var(--orange-hi); }
-.top button.ghost { background: transparent; border-color: var(--line-p); color: var(--text-p); font: 500 12px var(--mono); text-transform: uppercase; letter-spacing: 0.08em; }
-.rail kbd { background: var(--paper); border-color: var(--line-p); color: var(--text-p); }
-.rail .compass button { background: var(--paper-3); }
-.rail .compass button.blend { background: #dff3ea; border-color: #1f7a55; color: #1f7a55; }
-.rail .compass button.loud { background: #ffe4da; border-color: #c2410c; color: #c2410c; }
-.rail .compass button.body { background: #e4e8ff; border-color: var(--ink); color: var(--ink); }
+.compass button.blend { background: #dff3ea; border-color: #1f7a55; color: #1f7a55; }
+.compass button.loud { background: #ffe4da; border-color: #c2410c; color: #c2410c; }
+.compass button.body { background: #e4e8ff; border-color: var(--ink); color: var(--ink); }
 .t-blend { color: #1f7a55; } .t-loud { color: #c2410c; }
 
-/* scoreboard over the view */
-.hud { left: 16px; top: 16px; right: auto; gap: 0; flex-wrap: nowrap; background: var(--paper); color: var(--text-p); border-radius: 6px; overflow: hidden; z-index: 3; }
-.hud:empty { display: none; }
-.hud .stat { padding: 8px 14px 9px; border-left: 1px solid var(--line-p); display: grid; gap: 2px; min-width: 52px; }
-.hud .stat:first-child { border-left: 0; }
-.hud .stat b { font: 800 30px/1 var(--display); font-variant-numeric: tabular-nums; color: var(--text-p); }
-.hud .stat b.hot { color: var(--orange); }
-.hud .stat span { font: 500 10px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted-p); white-space: nowrap; }
-.banner { background: var(--ink); color: var(--paper); border: 0; font-size: 14.5px; padding: 11px 18px; }
-.countdown span { font-size: 26px; }
-
-/* round over */
-.over { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); width: min(460px, calc(100% - 32px)); z-index: 5; }
-.over-card { background: var(--paper); color: var(--text-p); border-radius: 6px; padding: 20px 22px 18px; display: grid; gap: 12px; color-scheme: light; }
-.over-card .kicker { color: var(--ink); }
+/* round over: the card bottom left, the full map (everyone, decoys, the seeker's path) on the right */
+.over { position: absolute; z-index: 6; left: max(14px, env(safe-area-inset-left, 0px)); bottom: calc(14px + env(safe-area-inset-bottom, 0px)); width: min(440px, calc(100% - 390px)); }
+.over-card { background: var(--paper); color: var(--text-p); border-radius: 8px; padding: 20px 22px 18px; display: grid; gap: 12px; color-scheme: light; }
+.over-card .kicker { margin: 0; font: 500 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink); }
 .over-card h2 { margin: 0; font: 800 44px/0.92 var(--display); text-transform: uppercase; }
 .over-card h2.win { color: var(--ink); } .over-card h2.lose { color: var(--orange); }
 .over-card p.msg { margin: 0; font-size: 14.5px; line-height: 1.5; color: var(--muted-p); }
-.over-card .specs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.over-card .actions { display: flex; gap: 8px; }
-.over-card .actions button { flex: 1; padding: 12px 14px; font: 800 20px/1 var(--display); text-transform: uppercase; letter-spacing: 0.03em; background: var(--paper-3); color: var(--text-p); }
+.over-card .specs { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line-p); border-bottom: 1px solid var(--line-p); }
+.over-card .specs div { padding: 10px 0 10px 12px; border-left: 1px solid var(--line-p); min-width: 0; }
+.over-card .specs div:first-child { border-left: 0; padding-left: 0; }
+.over-card .specs dt { font: 800 28px/1 var(--display); color: var(--text-p); }
+.over-card .specs dd { margin: 3px 0 0; font: 500 10.5px/1.3 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-p); }
+.over-card .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.over-card .actions button { flex: 1 1 120px; min-height: 48px; padding: 12px 14px; font: 800 20px/1 var(--display); text-transform: uppercase; letter-spacing: 0.03em; background: var(--paper-3); color: var(--text-p); }
 .over-card .actions button.primary { background: var(--orange); color: var(--on-orange); }
-body:has(#over:not([hidden])) .banner { display: none; }
 
-@media (max-width: 860px) {
-  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(300px, 62svh) auto; grid-template-areas: "top" "stage" "rail"; }
-  body:has(#start:not([hidden])) .app { grid-template-areas: "stage"; }
-  .top { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-  .top .wordmark { font-size: 24px; width: auto; }
-  .rail { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-  .hud .stat { padding: 6px 10px 7px; } .hud .stat b { font-size: 24px; }
-  .over-card h2 { font-size: 34px; }
-  .over-card .specs div:nth-child(3) { border-left: 1px solid var(--line-p); padding-left: 12px; border-top: 0; }
-  .over-card .specs dt { font-size: 24px; }
+/* v5 paint kit: poses, front and back of each body part, the brush */
+#kit { position: absolute; z-index: 5; left: max(14px, env(safe-area-inset-left, 0px)); top: calc(92px + env(safe-area-inset-top, 0px)); width: 272px; box-sizing: border-box; gap: 9px; max-height: calc(100% - 330px); overflow-y: auto; }
+.kit-head { display: flex; align-items: baseline; gap: 8px; }
+.kit-note { font: 500 10.5px var(--mono); letter-spacing: 0.04em; color: var(--muted-p); margin-left: auto; white-space: nowrap; }
+.kit-x { display: none; }
+.kit-poses { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.kit-poses button { padding: 6px 4px; font: 700 14px/1.05 var(--display); text-transform: uppercase; letter-spacing: 0.02em; display: flex; align-items: center; gap: 5px; text-align: left; min-height: 38px; }
+.kit-poses button kbd { flex: none; }
+.kit-poses button.cool { opacity: 0.55; }
+.kit-body { display: grid; gap: 4px; }
+.part { display: grid; grid-template-columns: 52px 1fr 1fr; gap: 4px; align-items: center; }
+.part > span { font: 500 10.5px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-p); }
+.part.cols > span { text-align: center; }
+.part.cols > span:first-child { text-align: left; }
+.box .sw { height: 32px; padding: 0; border: 1px solid rgba(24, 27, 42, 0.25); border-radius: 5px; font: 600 12px var(--mono); position: relative; }
+.box .sw:hover { filter: brightness(1.06); }
+.box .sw[aria-pressed="true"] { outline: 3px solid var(--ink); outline-offset: 1px; }
+.box .sw.off { opacity: 0.45; font-size: 10px; }
+.kit-brush { display: flex; align-items: center; gap: 6px; }
+.chip { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--paper); box-shadow: 0 0 0 1px rgba(24, 27, 42, 0.35); background: #ebebeb; }
+.chip.sm { width: 14px; height: 14px; border-width: 1px; margin-right: 6px; vertical-align: -2px; display: inline-block; }
+.chip.pop { animation: pop 0.35s ease-out; }
+@keyframes pop { 0% { transform: scale(1.35); } 100% { transform: scale(1); } }
+.kit-brush #pick { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 36px; white-space: nowrap; }
+.mix { flex: none; position: relative; width: 36px; height: 36px; border-radius: 50%; overflow: hidden; cursor: pointer; display: block; background: conic-gradient(#e8453c, #f2c230, #5bbf6a, #3fa7d6, #5a5fd6, #c64fb0, #e8453c); box-shadow: 0 0 0 1px rgba(24, 27, 42, 0.35); }
+.mix::after { content: ""; position: absolute; inset: 11px; border-radius: 50%; background: var(--paper); pointer-events: none; }
+.mix input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; padding: 0; cursor: pointer; }
+.kit-keys { margin: 0; font-size: 12px; color: var(--muted-p); line-height: 1.6; }
+.kit-go { min-height: 42px; font: 800 18px var(--display) !important; text-transform: uppercase; letter-spacing: 0.03em; }
+.cross.dot { border-left: 0; border-right: 0; width: 0; }
+.cross.dot::after { width: 8px; height: 8px; margin: -4px 0 0 -4px; border: 2px solid var(--paper); box-shadow: 0 0 0 1px rgba(17, 19, 31, 0.6); }
+body:not([data-phase="head"]):not([data-phase="play"]) #kit { display: none !important; }
+@media (max-height: 860px) and (pointer: fine) { body.kit-on #controls { display: none; } #kit { max-height: calc(100% - 110px); } }
+@media (min-height: 861px) { .kit-keys { display: none; } }
+
+/* touch controls */
+.touch { position: absolute; inset: auto 0 0 0; height: 0; pointer-events: none; z-index: 4; }
+.joy { position: absolute; left: max(20px, env(safe-area-inset-left, 0px)); bottom: calc(40px + env(safe-area-inset-bottom, 0px)); width: 124px; height: 124px; border-radius: 50%; border: 2px solid rgba(236, 234, 244, 0.45); background: rgba(17, 19, 31, 0.45); pointer-events: auto; touch-action: none; }
+.joy i { position: absolute; left: 50%; top: 50%; width: 50px; height: 50px; margin: -25px 0 0 -25px; border-radius: 50%; background: rgba(236, 234, 244, 0.6); }
+.tbtns { position: absolute; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(40px + env(safe-area-inset-bottom, 0px)); display: grid; grid-template-columns: repeat(2, 72px); gap: 10px; pointer-events: auto; direction: rtl; }
+.tbtns button { direction: ltr; width: 72px; height: 60px; border-radius: 14px; background: rgba(17, 19, 31, 0.72); font: 700 15px var(--display); text-transform: uppercase; letter-spacing: 0.04em; }
+.tbtns button.primary { background: var(--orange); }
+#tshoot { grid-column: span 2; width: 100%; height: 76px; font-size: 22px; }
+@media (pointer: fine) { .touch { display: none; } }
+
+/* while the menu is up, only the scan shows through it */
+body:has(#start:not([hidden])) :is(.top, .hud, .rail, #controls, #setupbox, #kit, .banner, .touch, .cross, .over) { display: none !important; }
+
+/* ---------------------------------------------------------------- the landing page (the menu) */
+.start { position: fixed; inset: 0; z-index: 30; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: smooth; color-scheme: dark; }
+.wrap { max-width: 1200px; margin: 0 auto; padding-left: max(24px, 4vw, env(safe-area-inset-left, 0px)); padding-right: max(24px, 4vw, env(safe-area-inset-right, 0px)); box-sizing: border-box; }
+.nav { background: var(--night-2); border-bottom: 1px solid var(--panel-2); }
+.nav .wrap { display: flex; align-items: center; gap: 12px 24px; flex-wrap: wrap; padding-top: calc(14px + env(safe-area-inset-top, 0px)); padding-bottom: 14px; }
+.nav .mark { margin: 0; font: 800 24px/1 var(--display); text-transform: uppercase; white-space: nowrap; }
+.nav .mark span, .title .amp { color: var(--orange); }
+.nav nav { display: flex; gap: 8px 22px; flex-wrap: wrap; margin-left: auto; }
+.nav a { color: var(--ink-d); text-decoration: none; font-size: 15px; }
+.nav a:hover { color: #fff; }
+.kicker { margin: 0; font: 500 12px/1.3 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-d); }
+
+.hero { min-height: 100dvh; display: grid; grid-template-rows: auto 1fr; }
+.hero-main { display: grid; grid-template-columns: minmax(0, 600px) minmax(0, 1fr); min-height: 0; }
+.panel { background: var(--night-2); padding: 48px max(24px, 4vw) 40px; padding-left: max(24px, 4vw, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 20px; box-sizing: border-box; }
+.window { position: relative; pointer-events: none; }
+.peek { position: absolute; left: 18px; bottom: 18px; display: flex; gap: 8px; align-items: center; font: 500 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text); background: var(--night-2); padding: 7px 11px; border-radius: 6px; }
+.peek i { width: 7px; height: 7px; border-radius: 50%; background: var(--orange); animation: blink 1.6s ease-in-out infinite; }
+@keyframes blink { 50% { opacity: 0.25; } }
+.title { margin: 0; font: 800 clamp(64px, 8vw, 112px)/0.88 var(--display); text-transform: uppercase; color: var(--text); }
+.title em { display: block; margin-top: 8px; font: italic 400 clamp(28px, 3vw, 42px)/1.08 var(--serif); text-transform: none; color: var(--ink-d); }
+.lede { margin: 0; font-size: 17px; line-height: 1.55; color: var(--muted); max-width: 48ch; }
+
+.card { background: var(--paper); color: var(--text-p); border-radius: 8px; padding: 18px; display: grid; gap: 12px; color-scheme: light; }
+.card .label { font: 500 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted-p); }
+.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.choice { text-align: left; padding: 12px 14px; border-radius: 6px; display: grid; gap: 3px; align-content: start; background: var(--paper-2); color: var(--text-p); border: 1px solid transparent; min-height: 44px; }
+.choice:hover { background: var(--paper-3); }
+.choice strong { font: 700 22px/1.05 var(--display); text-transform: uppercase; letter-spacing: 0.01em; }
+.choice span { color: var(--muted-p); font-size: 13px; line-height: 1.4; }
+.choice[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.choice[aria-pressed="true"]:hover { background: var(--cobalt); }
+.choice[aria-pressed="true"] span { color: var(--lilac); }
+.choice:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
+.progress { height: 3px; background: var(--paper-3); border-radius: 2px; overflow: hidden; }
+.progress i { display: block; height: 100%; width: 0; background: var(--ink); transition: width 0.2s; }
+.progress:has(+ #go:not(:disabled)) { display: none; }
+#go { width: 100%; min-height: 60px; padding: 14px 20px; border-radius: 6px; font: 800 28px/1 var(--display); text-transform: uppercase; letter-spacing: 0.03em; display: flex; justify-content: space-between; align-items: center; }
+#go::after { content: "\2192"; font: 500 24px var(--mono); }
+#go:disabled { background: var(--paper-3); color: var(--muted-p); opacity: 1; }
+#go:disabled::after { content: ""; }
+.settings summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--muted-p); }
+.settings summary::-webkit-details-marker { display: none; }
+.settings summary .change { margin-left: auto; border: 1px solid var(--line-p); border-radius: 6px; padding: 7px 12px; color: var(--ink); white-space: nowrap; }
+.settings[open] summary .change::after { content: " \2191"; }
+.settings .groups { display: grid; gap: 12px; border-top: 1px solid var(--line-p); margin-top: 12px; padding-top: 12px; }
+.detailnote, .agents { margin: 0; font: 500 11px/1.5 var(--mono); color: var(--muted-p); letter-spacing: 0.04em; min-height: 1em; }
+.foot-note { margin: 0; font: 500 11px var(--mono); color: var(--muted-p); letter-spacing: 0.04em; }
+.card kbd { background: var(--paper); border-color: var(--line-p); color: var(--text-p); }
+.coarse { display: none; }
+@media (pointer: coarse) { .coarse { display: inline; } .fine { display: none; } }
+
+.strip { margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+.strip div { padding: 14px 0 4px; min-width: 0; }
+.strip dt { font: 800 36px/1 var(--display); }
+.strip dd { margin: 5px 0 0; font: 500 11px/1.3 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+
+.sec { padding: 96px 0; }
+.sec.paper { background: var(--paper); color: var(--text-p); color-scheme: light; }
+.sec.night { background: var(--night-2); }
+.sec .wrap { display: grid; gap: 32px; }
+.sec h2 { margin: 6px 0 0; font: 800 clamp(44px, 6vw, 68px)/0.95 var(--display); text-transform: uppercase; }
+.sec .intro { max-width: 760px; display: grid; gap: 10px; }
+.sec .intro p { margin: 0; font-size: 18px; line-height: 1.55; color: var(--muted); }
+.sec.paper .kicker { color: var(--ink); }
+.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.cards.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.step { background: var(--paper-2); border-radius: 8px; padding: 22px; display: grid; gap: 8px; align-content: start; }
+.step h3, .note h3, .facts h3 { margin: 0; font: 800 26px/1 var(--display); text-transform: uppercase; }
+.step p { margin: 0; font-size: 15px; line-height: 1.5; color: var(--muted-p); }
+.figure { margin: 0; display: grid; gap: 10px; }
+.figure img { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; }
+.figure figcaption { font-size: 15px; line-height: 1.5; color: var(--muted-p); }
+.sec.night .figure figcaption { color: var(--muted); }
+.stat { background: var(--panel); border-radius: 8px; padding: 24px; display: grid; gap: 10px; align-content: start; }
+.stat b { font: 800 clamp(44px, 5vw, 58px)/1 var(--display); }
+.stat p { margin: 0; font-size: 15px; line-height: 1.5; color: var(--muted); }
+.notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
+.note p { margin: 8px 0 0; font-size: 16px; line-height: 1.55; color: var(--muted); }
+.behind { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; align-items: center; }
+.facts { display: grid; gap: 22px; }
+.facts > div { border-top: 1px solid var(--line-p); padding-top: 14px; }
+.facts p { margin: 6px 0 0; font-size: 16px; line-height: 1.55; color: var(--muted-p); }
+.foot { background: var(--night-2); border-top: 1px solid var(--panel-2); }
+.foot .wrap { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: center; padding-top: 36px; padding-bottom: calc(36px + env(safe-area-inset-bottom, 0px)); }
+.foot p { margin: 0; font-size: 15px; color: var(--muted); }
+.foot a { color: var(--ink-d); }
+.foot .play { margin-left: auto; background: var(--orange); color: var(--on-orange); text-decoration: none; border-radius: 6px; padding: 12px 18px; font: 800 20px/1 var(--display); text-transform: uppercase; }
+
+/* ---------------------------------------------------------------- narrow screens and phones */
+@media (max-width: 960px) {
+  .hero-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 34svh auto; }
+  .window { order: -1; }
+  /* the scan behind the menu only shows through the band at the top, so draw it at that size */
+  body:has(#start:not([hidden])) .stage { bottom: auto; height: calc(34svh + 53px); }
+  .panel { padding-top: 26px; padding-right: max(20px, env(safe-area-inset-right, 0px)); padding-left: max(20px, env(safe-area-inset-left, 0px)); }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cards.three, .notes, .behind { grid-template-columns: minmax(0, 1fr); }
+  .sec { padding: 64px 0; }
 }
-/* on touch screens the joystick and buttons sit at the bottom, so messages move up under the scoreboard */
-@media (pointer: coarse) { .banner { bottom: auto; top: 72px; } }
-@media (prefers-reduced-motion: reduce) { .noise { transition: none; } .peek i { animation: none; } }
+@media (max-width: 560px) {
+  .nav nav { display: none; }
+  .cards { grid-template-columns: minmax(0, 1fr); }
+  .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .choice strong { font-size: 20px; }
+}
+@media (max-width: 860px), (pointer: coarse) {
+  .hud { max-width: calc(100% - 150px); }
+  .hud .stat { padding: 6px 9px 7px; min-width: 0; } .hud .stat b { font-size: 22px; } .hud .stat span { font-size: 9px; }
+  #tgai { display: none; }
+  #tgmap { display: none; }
+  .rail, body[data-phase="over"] .rail, body[data-phase="setup"] .rail { top: calc(66px + env(safe-area-inset-top, 0px)); bottom: auto; width: 116px; max-height: none; overflow: visible; justify-content: flex-start; }
+  #mapbox { padding: 4px; gap: 0; cursor: pointer; }
+  #mapbox h3, #mapbox .legend { display: none; }
+  body.big-map .rail, body[data-phase="setup"] .rail { width: min(300px, calc(100% - 28px)); }
+  body.big-map #mapbox .legend, body[data-phase="setup"] #mapbox .legend { display: flex; }
+  body.hide-map:not([data-phase="setup"]):not([data-phase="over"]) #mapbox { display: grid; }
+  body[data-move="free"] #controls { display: none; }
+  #controls { width: auto; right: max(14px, env(safe-area-inset-right, 0px)); }
+  .banner { bottom: calc(256px + env(safe-area-inset-bottom, 0px)); font-size: 13.5px; padding: 9px 14px; }
+  .hud .stat:nth-child(n+4) { display: none; }
+  body[data-phase="setup"] .banner { top: auto; bottom: calc(150px + env(safe-area-inset-bottom, 0px)); }
+  #setupbox { width: calc(100% - 28px); max-height: 46%; }
+  body[data-phase="setup"] .rail { display: none; }
+  .over { width: calc(100% - 28px); }
+  .over-card { padding: 16px; } .over-card h2 { font-size: 34px; } .over-card .specs dt { font-size: 24px; }
+  #kit { display: none; top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 64%; border-radius: 12px 12px 0 0; padding: 12px max(14px, env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px)); z-index: 7; }
+  body.kit-open #kit:not([hidden]) { display: grid; }
+  .kit-x { display: inline-block; margin-left: 8px; padding: 6px 12px; }
+  .kit-poses button kbd, .kit-brush kbd, .kit-go kbd { display: none; }
+  body.kit-open .banner { bottom: auto; top: calc(66px + env(safe-area-inset-top, 0px)); }
+  body.kit-open .touch { display: none; }
+}
+@media (max-height: 520px) and (pointer: coarse) {
+  .joy, .tbtns { bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+  .banner { bottom: auto; top: calc(60px + env(safe-area-inset-top, 0px)); }
+  .rail, body[data-phase="over"] .rail { width: 96px; }
+  .over-card h2 { font-size: 28px; } .over-card { gap: 8px; }
+}
+@media (prefers-reduced-motion: reduce) { .noise, .banner { transition: none; } .peek i { animation: none; } .start { scroll-behavior: auto; } }
 </style>
 
 <div class="app">
   <header class="top">
-    <p class="wordmark"><span>Hide <span class="amp">&amp;</span> Seek</span><em>in a scanned apartment</em></p>
+    <p class="wordmark">Hide &amp; Seek</p>
     <span class="tag" id="where">loading</span>
-    <span class="spacer"></span>
-    <button id="newround" type="button" class="ghost">Menu</button>
+    <button type="button" id="tgai" aria-pressed="false">AI view <kbd>V</kbd></button>
+    <button type="button" id="tgmap" aria-pressed="true">Map <kbd>M</kbd></button>
+    <button id="newround" type="button">Menu</button>
   </header>
 
   <div class="stage" id="stage">
@@ -278,29 +368,9 @@ body:has(#over:not([hidden])) .banner { display: none; }
     <div class="hud" id="hud"></div>
     <div class="banner" id="banner"></div>
     <div class="countdown" id="countdown" hidden><b></b><span></span></div>
-    <div class="over" id="over" hidden>
-      <div class="over-card">
-        <p class="kicker" id="overkicker">Round over</p>
-        <h2 id="overtitle"></h2>
-        <p class="msg" id="overmsg"></p>
-        <dl class="specs" id="overstats"></dl>
-        <div class="actions"><button type="button" class="primary" id="again">Play again</button><button type="button" id="tomenu">Menu</button></div>
-      </div>
-    </div>
-    <div class="touch" id="touch" hidden>
-      <div class="joy" id="joy"><i></i></div>
-      <div class="tbtns"><button type="button" class="primary" id="tshoot">Shoot</button><button type="button" id="tjump">Jump</button><button type="button" id="tpaint">Paint</button><button type="button" id="trun">Run</button></div>
-    </div>
-  </div>
 
-  <aside class="rail" id="rail">
-    <div class="box" id="mapbox">
-      <h3 id="maptitle">Map</h3>
-      <canvas id="map" width="600" height="600"></canvas>
-      <div class="legend" id="legend"></div>
-    </div>
     <div class="box" id="setupbox" hidden>
-      <h3>Your shape</h3>
+      <h3 id="setuptitle">Pick your shape</h3>
       <div id="shapes"></div>
       <div id="sheetsetup" style="display:grid; gap:10px">
       <h3 style="margin-top:4px">Paint sheets around you</h3>
@@ -311,17 +381,12 @@ body:has(#over:not([hidden])) .banner { display: none; }
       <h3 style="margin-top:4px">Paint your body</h3>
       <div class="row" style="align-items:flex-start; gap:14px">
         <div class="compass" id="bodycompass"></div>
-        <div class="small" style="flex:1; min-width:140px">Pick the side the seeker will come from. Your body copies the room behind you as seen from there, so you nearly vanish from that side. During the round, press <kbd>P</kbd> (or Paint) to repaint yourself for where you are now, as seen from your camera.</div>
+        <div class="small" style="flex:1; min-width:140px">Pick the side the seeker will come from. Your body copies the room behind you as seen from there. During the round, press <kbd>P</kbd> (or Paint) to repaint yourself for where you are now.</div>
       </div>
       </div>
-      <div class="row"><button type="button" id="aiplan">Use the AI hider's plan</button><button type="button" class="primary" id="startround">Start the round</button></div>
+      <div class="row"><button type="button" id="aiplan">Use the AI hider's plan</button><span style="flex:1"></span><button type="button" class="primary" id="startround">Start the round</button></div>
     </div>
-    <div class="box" id="aibox">
-      <h3 id="aititle">What the AI sees</h3>
-      <canvas id="aiview" width="64" height="48"></canvas>
-      <div class="probs" id="probs"></div>
-      <div class="small" id="aicaption">The trained seeker's real input: a 64 x 48 picture. Orange blocks mark where the picture differs from its memory of the empty room.</div>
-    </div>
+
     <div class="box" id="controls">
       <h3>Controls</h3>
       <div id="seekpad">
@@ -332,66 +397,173 @@ body:has(#over:not([hidden])) .banner { display: none; }
         <p class="small" style="margin:6px 0 0"><kbd>W</kbd>/<kbd>&#8593;</kbd> step, <kbd>A</kbd> <kbd>D</kbd> turn, <kbd>Space</kbd> shoot. Each key is one step of the 200.</p>
       </div>
       <div id="freehelp" hidden>
-        <p class="small" style="margin:0" id="freekeys"></p>
+        <div class="keys" id="freekeys"></div>
         <div class="row" style="margin-top:8px"><button type="button" id="camtoggle2">Camera: behind you</button><span class="row" id="speedctl"><span class="small">AI speed</span><button type="button" data-speed="500">Slow</button><button type="button" data-speed="350" aria-pressed="true">Normal</button><button type="button" data-speed="220">Fast</button></span></div>
       </div>
       <div id="hidepad" hidden>
         <div class="pad" id="hpad"></div>
         <div class="row" style="margin-top:6px"><button type="button" data-mv="9" style="flex:1">Climb up <kbd>R</kbd></button><button type="button" data-mv="10" style="flex:1">Climb down <kbd>F</kbd></button><button type="button" id="hpaint" style="flex:1">Repaint <kbd>P</kbd></button></div>
         <div class="row" style="margin-top:6px"><span class="small">AI speed</span><button type="button" data-speed="700">Slow</button><button type="button" data-speed="380" aria-pressed="true">Normal</button><button type="button" data-speed="180">Fast</button><button type="button" id="camtoggle">Camera: AI's eyes</button></div>
-        <p class="small" style="margin:6px 0 0">Moves follow the map: <kbd>W</kbd> up, <kbd>A</kbd> left, <kbd>D</kbd> right, <kbd>X</kbd> down, <kbd>Q</kbd> <kbd>E</kbd> <kbd>Z</kbd> <kbd>C</kbd> diagonals, <kbd>S</kbd> stay. You move on 3 of every 4 steps, and the AI hears moves within 3 m.</p>
+        <p class="small" style="margin:6px 0 0">Moves follow the map: <kbd>W</kbd> up, <kbd>A</kbd> left, <kbd>D</kbd> right, <kbd>X</kbd> down, <kbd>Q</kbd> <kbd>E</kbd> <kbd>Z</kbd> <kbd>C</kbd> diagonals, <kbd>S</kbd> stay. You move on 3 of every 4 steps.</p>
       </div>
     </div>
-  </aside>
-</div>
 
-<section class="start" id="start" aria-label="Game menu">
-  <div class="sheet">
-    <div class="sheet-body">
-      <p class="kicker"><span>Reinforcement learning</span><span>Gaussian splat scan</span></p>
-      <h1 class="title">Hide <span class="amp">&amp;</span> Seek<em>in a real, scanned apartment</em></h1>
-      <p class="lede">Every wall, couch and shadow here is a <b>3D scan of my apartment</b>. The seeker and the hiders <b>learned to play against each other</b> by reinforcement learning. Pick a side and a version, and see if you can beat them.</p>
-      <dl class="specs">
-        <div><dt>3</dt><dd>AI hiders</dd></div>
-        <div><dt>12</dt><dd>Pellets</dd></div>
-        <div><dt>3 m</dt><dd>Catch range</dd></div>
-        <div><dt>1</dt><dd>Real home</dd></div>
-      </dl>
-
-      <div class="group">
-        <div class="label">Your role</div>
-        <div class="choices" id="roles">
-          <button type="button" class="choice" data-role="seek" aria-pressed="true"><strong>Seek</strong><span>The AI hides. Find every hider and shoot them before the clock runs out.</span></button>
-          <button type="button" class="choice" data-role="hide" aria-pressed="false"><strong>Hide</strong><span>Pick a spot, a shape and your paint, then stay hidden from the AI seeker.</span></button>
-        </div>
+    <div class="box" id="kit" hidden>
+      <div class="kit-head"><h3>Your paint</h3><span class="kit-note" id="kitnote"></span><button type="button" class="kit-x" id="kitclose">Done</button></div>
+      <div class="kit-poses" id="kitposes"></div>
+      <div class="kit-body">
+        <div class="part cols"><span></span><span>Front</span><span>Back</span></div>
+        <div id="kitparts"></div>
       </div>
-      <div class="group">
-        <div class="label">Version</div>
-        <div class="choices" id="versions">
-          <button type="button" class="choice" data-ver="v1" aria-pressed="false"><strong>v1 &middot; Grid steps</strong><span>The first agents. Half-metre steps and 45&deg; turns, one move at a time, with the AI's 64 &times; 48 view.</span></button>
-          <button type="button" class="choice" data-ver="v2" aria-pressed="true"><strong>v2 &middot; Free roam</strong><span>The newest agents, trained overnight. Everyone moves freely and the hiders repaint on the run.</span></button>
-        </div>
+      <div class="kit-brush">
+        <span class="chip" id="brushchip" title="Your brush colour" role="img" aria-label="Your brush colour"></span>
+        <button type="button" id="pick" aria-pressed="false"><span class="chip sm" id="aimchip"></span>Pick from room <kbd>E</kbd></button>
+        <label class="mix" title="Mix a colour"><input type="color" id="mix" value="#ebebeb" aria-label="Mix a colour"></label>
       </div>
-
-      <details class="how">
-        <summary>How a round works</summary>
-        <ul>
-          <li><b>Hiders are small:</b> a 0.77 m figure, a crate, a ball, a flat panel or a pole.</li>
-          <li><b>They hide anywhere:</b> clinging to walls, on top of furniture, under tables.</li>
-          <li><b>They paint:</b> sheets that copy the room behind them, and their own bodies, repainted live as the seeker moves.</li>
-          <li><b>Hiders move first.</b> The seeker waits out a 6 second head start, then has 12 pellets and must hit each hider from within 3 m.</li>
-          <li><b>Keys:</b> <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, mouse looks, <kbd>Shift</kbd> runs, click or <kbd>Space</kbd> shoots. Hiders jump onto walls with <kbd>Space</kbd> and repaint with <kbd>P</kbd>.</li>
-        </ul>
-      </details>
-      <p class="agents" id="agentinfo"></p>
+      <button type="button" class="primary kit-go" id="kitpaint">Paint the <span id="kithalf">torso front</span> <kbd>P</kbd></button>
+      <p class="kit-keys fine"><kbd>C</kbd> next part &middot; <kbd>Space</kbd> jump &middot; <kbd>Q</kbd> decoy &middot; <kbd>Esc</kbd> frees the mouse. Stand still and the camera can circle you to check your paint.</p>
     </div>
-    <div class="sheet-foot">
-      <div class="progress" id="loadbar"><i></i></div>
-      <button type="button" class="primary" id="go" disabled>Loading the apartment</button>
-      <p class="foot-note"><span class="fine">Click the view to lock the mouse. <kbd>Esc</kbd> frees it.</span><span class="coarse">Left stick moves, drag to look, buttons on the right act.</span></p>
+
+    <aside class="rail" id="rail">
+      <div class="box" id="aibox">
+        <h3 id="aititle">What the AI sees</h3>
+        <canvas id="aiview" width="64" height="48"></canvas>
+        <div class="probs" id="probs"></div>
+        <div class="small" id="aicaption">The trained seeker's real input.</div>
+      </div>
+      <div class="box" id="mapbox">
+        <h3 id="maptitle">Map</h3>
+        <canvas id="map" width="600" height="600"></canvas>
+        <div class="legend" id="legend"></div>
+      </div>
+    </aside>
+
+    <div class="over" id="over" hidden>
+      <div class="over-card">
+        <p class="kicker" id="overkicker">Round over</p>
+        <h2 id="overtitle"></h2>
+        <p class="msg" id="overmsg"></p>
+        <dl class="specs" id="overstats"></dl>
+        <div class="actions"><button type="button" class="primary" id="again">Play again</button><button type="button" id="swap">Switch sides</button><button type="button" id="tomenu">Menu</button></div>
+      </div>
+    </div>
+
+    <div class="touch" id="touch" hidden>
+      <div class="joy" id="joy"><i></i></div>
+      <div class="tbtns"><button type="button" class="primary" id="tshoot">Shoot</button><button type="button" class="primary" id="tjump">Jump</button><button type="button" id="tpaint">Paint</button><button type="button" id="tshape" hidden>Shape</button><button type="button" id="tdecoy" hidden>Decoy</button><button type="button" id="trun">Run</button></div>
     </div>
   </div>
-  <div class="peek" aria-hidden="true"><i></i>Live 3D scan</div>
+</div>
+
+<section class="start" id="start" aria-label="Hide and Seek">
+  <div class="hero" id="top">
+    <header class="nav">
+      <div class="wrap">
+        <p class="mark">Hide <span>&amp;</span> Seek</p>
+        <nav aria-label="Sections"><a href="#how">How it works</a><a href="#learned">What the AI learned</a><a href="#behind">Behind the scan</a></nav>
+        <p class="kicker" style="color: var(--muted)">DSAN 6650 · Georgetown</p>
+      </div>
+    </header>
+    <div class="hero-main">
+      <div class="panel">
+        <p class="kicker">Reinforcement learning / Gaussian splat scan</p>
+        <h1 class="title">Hide <span class="amp">&amp;</span> Seek<em>in a real, scanned apartment</em></h1>
+        <p class="lede">Every wall and couch here is a 3D scan of my apartment. The seeker and the hiders taught themselves to play by playing against each other. Pick a side and try to beat them.</p>
+
+        <div class="card">
+          <div class="label">Play as</div>
+          <div class="choices" id="roles">
+            <button type="button" class="choice" data-role="seek" aria-pressed="true"><strong>Seeker</strong><span>Find the three AI hiders before you miss four times.</span></button>
+            <button type="button" class="choice" data-role="hide" aria-pressed="false"><strong>Hider</strong><span>Strike a pose, paint yourself to match the room, and outlast the AI seeker.</span></button>
+          </div>
+          <div class="progress" id="loadbar"><i></i></div>
+          <button type="button" class="primary" id="go" disabled>Loading the apartment</button>
+          <details class="settings" id="settings">
+            <summary><span id="setline">v2 free roam · light scan</span><span class="change">Change</span></summary>
+            <div class="groups">
+              <div class="choices" id="versions">
+                <button type="button" class="choice" data-ver="v2" aria-pressed="true"><strong>v2 · Free roam</strong><span>The newest agents. Everyone moves freely; hiders bend into poses, paint themselves and leave decoys.</span></button>
+                <button type="button" class="choice" data-ver="v1" aria-pressed="false"><strong>v1 · Grid steps</strong><span>The first agents. Half-metre steps and 45&deg; turns, one move at a time.</span></button>
+              </div>
+              <div class="choices" id="detail">
+                <button type="button" class="choice" data-detail="full" aria-pressed="false"><strong>Full scan</strong><span>About 3.2 million splats (45 MB). Best on a computer.</span></button>
+                <button type="button" class="choice" data-detail="light" aria-pressed="true"><strong>Light scan</strong><span>900,000 splats (13 MB). Loads fast and runs well on phones.</span></button>
+              </div>
+              <p class="detailnote" id="detailnote"></p>
+              <p class="agents" id="agentinfo"></p>
+            </div>
+          </details>
+          <p class="foot-note"><span class="fine">Click the view to lock the mouse. <kbd>Esc</kbd> frees it.</span><span class="coarse">Left stick moves, drag to look, buttons on the right act.</span></p>
+        </div>
+
+        <dl class="strip">
+          <div><dt>3</dt><dd>AI hiders</dd></div>
+          <div><dt>20 s</dt><dd>Head start</dd></div>
+          <div><dt>4</dt><dd>Misses allowed</dd></div>
+          <div><dt>84 s</dt><dd>Per round</dd></div>
+        </dl>
+      </div>
+      <div class="window"><span class="peek"><i></i>Live 3D scan</span></div>
+    </div>
+  </div>
+
+  <section class="sec paper" id="how">
+    <div class="wrap">
+      <div class="intro"><p class="kicker">How it works</p><h2>How a round works</h2></div>
+      <div class="cards">
+        <div class="step"><p class="kicker">01</p><h3>Hiders go first</h3><p>They get 20 seconds to hide and paint while the seeker's screen stays black.</p></div>
+        <div class="step"><p class="kicker">02</p><h3>They blend in</h3><p>Bend into a pose, paint each body part front and back with colours picked from the room, or leave one frozen decoy.</p></div>
+        <div class="step"><p class="kicker">03</p><h3>The seeker hunts</h3><p>A hit from within 3 m is free. Each miss costs a strike, and a decoy counts as a miss.</p></div>
+        <div class="step"><p class="kicker">04</p><h3>Someone wins</h3><p>The seeker wins by catching everyone. The hiders win on time or after four misses.</p></div>
+      </div>
+      <figure class="figure">
+        <img src="img/lineup.jpg?v=5" width="1600" height="600" loading="lazy" alt="The hider body in its six poses, stand, crouch, curl up, flat to a wall, stretch tall and lie flat, next to the red AI seeker">
+        <figcaption>One small body, six poses. Each pose moves at its own speed and suits some spots better than others, like curling up among furniture or going flat against a wall. Every body part has a front and a back that are painted separately, and the seeker only sees the side facing it. The poses, the walk and the seeker were all made in Blender for this project.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sec night" id="learned">
+    <div class="wrap">
+      <div class="intro"><p class="kicker">Results</p><h2>What the AI learned</h2>
+        <p>In this version the hiders bend into poses and paint each body part themselves, so nothing matches the room for them. The first ones painted no better than random strokes. Once every stroke was scored on its own, the colours they pick started to follow the room.</p></div>
+      <div class="cards three">
+        <div class="stat"><b style="color: var(--blend)">0.68 → 0.31</b><p>paint mismatch at the end of a round, v4 hiders vs v5. Zero is a perfect match.</p></div>
+        <div class="stat"><b style="color: var(--orange-hi)">89%</b><p>of hiders found by the best v5 seeker. A scripted room sweep finds 64%.</p></div>
+        <div class="stat"><b style="color: var(--ink-d)">18% → 34%</b><p>of hiders still hidden at the end, v4 vs the best v5 hiders, against every trained seeker.</p></div>
+      </div>
+      <figure class="figure" style="max-width: 880px">
+        <img src="img/league.png" width="2000" height="1240" loading="lazy" alt="Dot chart: each saved agent placed by how long its hiders stay hidden and how many hiders its seeker catches; v4 bottom left, the latest v5 agents top right">
+        <figcaption>Every saved agent played every other one, 192 rounds per pairing. Further right, its hiders stay hidden longer. Higher up, its seeker finds more. Grey is v4, white is v5 trained on a 4-core CPU, blue is the first round on four rented 32-core machines, and green is the round after the paint fix. Still no GPU, and about $39 for the rented machines.</figcaption>
+      </figure>
+      <div class="notes">
+        <div class="note"><h3>The surprise</h3><p>Once poses were free, 99% of hiders lay flat. At first that was my reward's fault, since the paint bonus never paid back its last step and an easy pose earned extra. With that fixed they still lie flat, because a flat body looks smaller and only shows its back.</p></div>
+        <div class="note"><h3>Paint has to count</h3><p>For a while paint only made a hider harder to see once the match was nearly perfect, so they quit painting. Now every good stroke helps a little, and they paint four to six strokes a round.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec paper" id="behind">
+    <div class="wrap">
+      <div class="behind">
+        <figure class="figure"><img src="img/dollhouse.jpg" width="800" height="800" loading="lazy" alt="The scanned apartment seen from above as a cloud of points"></figure>
+        <div class="facts">
+          <div class="intro"><p class="kicker">Behind the scan</p><h2>Built from my real apartment</h2></div>
+          <div><h3>The room</h3><p>A LiDAR scan turned into about 3.2 million Gaussian splats. Phones get a lighter 900,000-splat version.</p></div>
+          <div><h3>The agents</h3><p>Trained with PPO by playing each other, plus a league of their own past versions so they don't overfit to one opponent.</p></div>
+          <div><h3>The game</h3><p>The same rules run in Python for training and in your browser here, checked to match number for number.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div class="wrap">
+      <p>Made by Mohamed Elhag for DSAN 6650, Reinforcement Learning, at Georgetown University.</p>
+      <a href="/">Back to my site</a>
+      <a class="play" href="#top">Play</a>
+    </div>
+  </footer>
 </section>
 
 <script type="importmap">
@@ -401,4 +573,4 @@ body:has(#over:not([hidden])) .banner { display: none; }
   "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.4.0/dist/spark.module.js"
 } }
 </script>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=11"></script>

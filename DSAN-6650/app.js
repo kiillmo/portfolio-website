@@ -1,10 +1,20 @@
 import { BLEND, BODY_PAINT, covToSplat, pngBytes, strokeCentre, FLOOR, FLOOR_KIND, FORWARD, Game, HIDER_ACTIONS, KIND_NAMES, LEFT, LOUD, mlpAct, NH, NONE, RIGHT, RULES,
-  SHOOT, smallBody, TOP, UNDER, W, H, WALL_HIGH, WALL_LOW, World, SHAPES, SHAPE_NAMES, makeShapes, freeShotAll } from "./engine.js";
-import { C as CC, ContWorld, ContGame, CSHAPES, loadNet, netAct, wrapC } from "./cont.js";
+  SHOOT, smallBody, TOP, UNDER, W, H, WALL_HIGH, WALL_LOW, World, SHAPES, SHAPE_NAMES, makeShapes, freeShotAll } from "./engine.js?v=4";
+import { C as CC, ContWorld, ContGame, CSHAPES, POSE_NAMES, PATCHES, PATCH_W, loadNet, netAct, wrapC } from "./cont.js?v=11";
+import { bodyKit, PosedBody } from "./body.js?v=6";
 
 const $ = (id) => document.getElementById(id);
 const KIND_COL = ["#d9d6e6", "#b6c5ff", "#ff8fa3", "#7fd0a8", "#ffb347"];
 const EYE = FLOOR + 1.6;
+// v5: the hiders bend one body into six poses. The older parts of the page (flat view, camera height) still ask for a
+// figure by shape name; give them the posed body's figure, or the closest old shape if the 3D kit did not load.
+const POSE_OLD = { stand: "figure", crouch: "crate", curl: "ball", wall: "slab", stretch: "pole", flat: "slab" };
+const POSE_TIPS = ["Standing is quick but the easiest pose to spot.", "Crouched, you pass for a lump among furniture.",
+  "Curled up, you look like a bag or a cushion, but you crawl.", "Flat to a wall like a poster. From the side you almost vanish.",
+  "Stretched tall, you can pass for a lamp or a coat stand.", "Lying flat on the floor, only your back shows. Paint it like the floor."];
+const HALF_NAMES = ["front", "back"];
+function poseIdx() { const k = CSHAPES.indexOf(state.shape); return k < 0 ? 0 : k; }
+function contFig(k) { const name = CSHAPES[k] || "stand"; return state.bodyKit?.figs[name] || contShapes()[POSE_OLD[name]] || contShapes().figure; }
 
 // ------------------------------------------------------------------ 3D (Spark), with a flat fallback
 let THREE = null, Spark = null;
@@ -65,9 +75,17 @@ function resize() {
 }
 
 let lastT = 0, lastMap = 0;
+// the page's CSS lays the game out from these (which panels show while setting up, playing or after a round)
+function syncBody() {
+  const d = document.body.dataset;
+  if (d.phase !== state.phase) d.phase = state.phase || "start";
+  if (d.role !== state.role) d.role = state.role;
+  if (d.move !== state.move) d.move = state.move;
+}
 function loop(t) {
   const dt = Math.min(0.1, Math.max(0, (t - lastT) / 1000)); lastT = t;
   try {
+    syncBody();
     freeUpdate(dt);
     if (state.game && state.move === "free" && state.phase === "play" && t - lastMap > 120) { lastMap = t; drawMap(); if (!renderer) drawFallback(); }
     if (renderer) frame(dt);
@@ -80,7 +98,10 @@ function frame(dt) {
   if (state.game && state.phase !== "start") { updateBodies(); updateMarker(dt); }
   if (freeCamActive()) freeCamera(dt);
   else {
-    if (state.phase === "start") camGoal.yaw += dt * 0.12;   // the menu slowly looks around the scan
+    if (state.phase === "start") {          // the menu slowly looks around the scan, and hurries past walls close to the eye
+      const d = state.menuRing ? openAt(state.menuRing, camGoal.yaw) : 3;
+      camGoal.yaw += dt * (0.1 + 0.45 * Math.min(1, Math.max(0, (2.6 - d) / 1.4)));
+    }
     for (const key of ["x", "y", "z", "pitch"]) camPose[key] += (camGoal[key] - camPose[key]) * k;
     let dy = camGoal.yaw - camPose.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); camPose.yaw += dy * k;
   }
@@ -119,13 +140,17 @@ async function loadApartment(key) {
   if (use3D && !state.scans[key]) {
     $("go").textContent = "Loading the 3D scan";
     try {
-      const parts = await Promise.all(meta.scan.files.map((f) => pngBytes(`data/${key}/${f}`, onBytes)));
-      const bytes = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
-      let o = 0; for (const p of parts) { bytes.set(p, o); o += p.length; }
-      const mesh = new Spark.SplatMesh({ fileBytes: bytes.buffer, fileType: "splat" });
-      const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error("3D scan took too long")), 90000));
-      await Promise.race([mesh.initialized, timeout]);
-      state.scans[key] = [mesh];
+      state.detailInfo ??= await fetch(`data/${key}/detail.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (state.detailInfo) await loadDetail(key, onBytes);
+      else {                                   // older data folders: the thinned scan as .splat records
+        const parts = await Promise.all(meta.scan.files.map((f) => pngBytes(`data/${key}/${f}`, onBytes)));
+        const bytes = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+        let o = 0; for (const p of parts) { bytes.set(p, o); o += p.length; }
+        const mesh = new Spark.SplatMesh({ fileBytes: bytes.buffer, fileType: "splat" });
+        const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error("3D scan took too long")), 90000));
+        await Promise.race([mesh.initialized, timeout]);
+        state.scans[key] = [mesh];
+      }
     } catch (e) {
       console.warn("3D scan failed, using the flat view", e);
       useFlat();
@@ -138,11 +163,61 @@ async function loadApartment(key) {
   if (state.phase === "start") menuCamera(true);
 }
 
+// Scan detail: "full" = every splat (about 3.2 million, 4 parts of ~11 MB that each cover the whole room, so the
+// first part already shows everything and the rest fill it in); "light" = 900k splats in one 13 MB part, for phones.
+async function loadDetail(key, onBytes) {
+  const info = state.detailInfo[state.detail] || state.detailInfo.light, gen = (state.detailGen = (state.detailGen || 0) + 1);
+  const meshes = [];
+  state.scans[key] = meshes;
+  const one = async (f) => {
+    const bytes = await pngBytes(`data/${key}/${f}`, onBytes);
+    const mesh = new Spark.SplatMesh({ fileBytes: bytes.buffer, fileType: "spz" });
+    await mesh.initialized;
+    if (gen !== state.detailGen) { mesh.dispose?.(); return; }
+    meshes.push(mesh);
+    if (scene && key === state.apt) scene.add(mesh);
+  };
+  const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error("3D scan took too long")), 120000));
+  await Promise.race([one(info.files[0]), timeout]);        // play as soon as the first part is in
+  const rest = info.files.slice(1).map(one);
+  Promise.all(rest).then(() => { if (gen === state.detailGen) $("detailnote").textContent = `${(info.splats / 1e6).toFixed(1)} million splats loaded.`; }).catch((e) => console.warn("scan part failed", e));
+  $("detailnote").textContent = info.files.length > 1 ? "Loading the rest of the detail in the background." : `${(info.splats / 1e6).toFixed(1)} million splats loaded.`;
+}
+async function switchDetail(v) {
+  if (v === state.detail) return;
+  state.detail = v;
+  const key = state.apt;
+  for (const m of state.scans[key] || []) { scene?.remove(m); m.dispose?.(); }
+  delete state.scans[key];
+  if (!scene || !state.detailInfo) return;
+  $("go").disabled = true; $("go").textContent = "Loading the 3D scan";
+  await loadDetail(key, () => {});
+  $("go").disabled = false; $("go").textContent = "Play";
+}
+
 function menuCamera(instant) {          // behind the menu: stand at the apartment's start and turn slowly
   const w = state.worlds[state.apt]; if (!w) return;
-  Object.assign(camGoal, { x: w.cellX(w.start), y: EYE, z: w.cellZ(w.start), pitch: -0.06 });
-  if (instant) Object.assign(camPose, camGoal);
+  const x = w.cellX(w.start), z = w.cellZ(w.start);
+  state.menuRing = openRing(x, z);
+  Object.assign(camGoal, { x, y: EYE, z, pitch: -0.06 });
+  if (instant) { if (state.menuRing) camGoal.yaw = mostOpen(state.menuRing); Object.assign(camPose, camGoal); }
 }
+// how far the eye can see along 72 headings from (x, z), smoothed over about 15 degrees, so the menu and the
+// seeker's first look face open room instead of a blank wall a metre away
+function openRing(x, z) {
+  const cw = state.contWorlds[state.apt]; if (!cw) return null;
+  const y = cw.floor + 1.6, raw = new Float32Array(72), out = new Float32Array(72);
+  for (let r = 0; r < 72; r++) {
+    const a = (r * Math.PI) / 36, ca = Math.cos(a), sa = Math.sin(a);
+    let d = 6;
+    for (let t = 0.2; t < 6; t += 0.1) if (cw.voxel(x + ca * t, y, z + sa * t)[0]) { d = t; break; }
+    raw[r] = d;
+  }
+  for (let r = 0; r < 72; r++) { let s = 0; for (let k = -1; k <= 1; k++) s += raw[(r + k + 72) % 72]; out[r] = s / 3; }
+  return out;
+}
+const openAt = (ring, yaw) => ring[((Math.round(yaw / (Math.PI / 36)) % 72) + 72) % 72];
+function mostOpen(ring) { let b = 0; for (let r = 1; r < 72; r++) if (ring[r] > ring[b]) b = r; return (b * Math.PI) / 36; }
 
 function useFlat() {
   if (renderer) { renderer.setAnimationLoop(null); renderer = null; scene = null; }
@@ -155,7 +230,14 @@ async function loadAgents() {
   const net = (n) => Object.fromEntries(Object.entries(n).map(([k, v]) => [k, dec(v.data)]));
   state.agents = { label: doc.label, iteration: doc.iteration, seeker: net(doc.nets.seeker), mover: net(doc.nets.mover), plans: doc.plans,
     figure: { xyz: dec(doc.figure.xyz), cov: dec(doc.figure.cov), rgb: dec(doc.figure.rgb) } };
-  $("agentinfo").textContent = `Agents: ${doc.label}.`;
+  agentLabel();
+}
+function agentLabel() {
+  const v2 = state.version === "v2" && state.contAgents, a = v2 ? state.contAgents : state.agents;
+  $("agentinfo").textContent = a ? `Agents: ${v2 ? `free-moving, ${a.label}` : `grid, ${a.label}`}.` : "";
+}
+function setLine() {
+  $("setline").textContent = `${state.version === "v1" ? "v1 grid steps" : "v2 free roam"} · ${state.detail === "full" ? "full scan" : "light scan"}`;
 }
 
 // ------------------------------------------------------------------ flat fallback view
@@ -223,8 +305,51 @@ function ensureBodyMesh(i) {
   bodyKeys[i] = key;
 }
 function clearBodies() {
+  clearPosed();
   for (const m of bodyMeshes) if (m) { scene?.remove(m); m.dispose?.(); }
   bodyMeshes.length = 0; bodyKeys.length = 0;
+  clearDecoyMeshes();
+}
+// v4 decoys: a frozen copy of a hider's body (shape and paint) where it was left; it shimmers for a second as it appears
+const decoyMeshes = [], decoyKeys = [];
+function clearDecoyMeshes() {
+  for (const m of decoyMeshes) if (m) { scene?.remove(m); m.dispose?.(); }
+  decoyMeshes.length = 0; decoyKeys.length = 0;
+}
+function updateDecoys() {
+  if (!scene) return;
+  const c = state.cg, ds = state.decoyGames || [];
+  for (let h = 0; h < CC.MAX_H; h++) {
+    const d = ds[h];
+    if (!d) { if (decoyMeshes[h]) decoyMeshes[h].visible = false; continue; }
+    const lit = !!(c && c.dflash[h] > 0 && state.phase !== "over"), key = `${lit}|${Math.floor(performance.now() / 120) % 4}`;
+    if (!decoyMeshes[h] || (lit && key !== decoyKeys[h]) || (!lit && decoyKeys[h] !== "still")) {
+      if (decoyMeshes[h]) { scene.remove(decoyMeshes[h]); decoyMeshes[h].dispose?.(); }
+      const p = d.free, { xyz, cov } = smallBody(d.fig, [0, 0, 0], 0, p.squash, [1, 0]), rgb = d.decoyRgb, list = [];
+      for (let k = 0; k < d.nBody; k++) {
+        const on = lit && Math.random() < 0.3;
+        list.push({ x: xyz[3 * k], y: xyz[3 * k + 1], z: xyz[3 * k + 2], cov: cov.subarray(9 * k, 9 * k + 9), r: on ? 1 : rgb[3 * k], g: on ? 1 : rgb[3 * k + 1], b: on ? 1 : rgb[3 * k + 2], a: 0.99 });
+      }
+      decoyMeshes[h] = splatMesh(list); scene.add(decoyMeshes[h]); decoyKeys[h] = lit ? key : "still";
+    }
+    const m = decoyMeshes[h];
+    m.position.set(d.free.pos[0], d.free.pos[1], d.free.pos[2]); m.rotation.set(0, -d.decoyYaw, 0);
+    m.visible = !d.found && !(state.role === "seek" && state.phase === "head");
+  }
+}
+function makeDecoy(h) {                     // the page's copy of hider h's decoy (the rules already placed it in state.cg)
+  const g = state.games[h], w = state.worlds[state.apt];
+  if (!g) return null;
+  const d = new Game(w, g.fig);
+  d.reset(0, []); d.livePaint = false;
+  const n = 3 * g.nBody, rgb = (g.baseRgb && g.baseRgb.length === n ? g.baseRgb : g.splats.rgb.subarray(0, n)).slice();
+  d.splats.rgb.set(rgb); d.decoyRgb = rgb; d.isDecoy = true; d.owner = h;
+  const at = hiderNow(g);
+  d.free = { ...g.hiderPos(), pos: at.slice() };
+  d.decoyYaw = bodyYaw(g); d.free.face = d.decoyYaw; d.faceLock = null;
+  state.decoyGames[h] = d;
+  state.game.others.push(d);              // the flat view draws it like any other hider
+  return d;
 }
 function hiderNow(g) {                      // a hider's feet, part way along a move while it is moving
   const p = g.hiderPos().pos, a = g.anim;
@@ -251,8 +376,39 @@ function bodyYaw(g) {
   const [sx, sz] = seekerXZ(g), at = hiderNow(g);
   return Math.atan2(sz - at[2], sx - at[0]);
 }
+// v5: posed bodies (body.js), one per hider and one per decoy, posed, painted and placed from the rules every frame
+const posed = [], posedDecoys = [];
+let posedT = 0;
+function clearPosed() {
+  for (const pb of posed.concat(posedDecoys)) pb?.dispose();
+  posed.length = 0; posedDecoys.length = 0;
+}
+function updatePosedBodies() {
+  const now = performance.now(), dt = posedT ? Math.min(0.1, (now - posedT) / 1000) : 0, c = state.cg;
+  posedT = now;
+  const make = () => { const pb = new PosedBody(state.bodyKit); scene.add(pb.root); return pb; };
+  state.games.forEach((g, i) => {
+    const fresh = !posed[i], pb = posed[i] ??= make(), at = hiderNow(g);
+    pb.setPose(c.shape[i]); pb.setColours(c.body[i]);
+    pb.setPlace(at, c.hyaw[i], g.hiderPos().squash, fresh);
+    if (fresh) pb.place(1);
+    pb.update(dt, at, c.alive[i] && state.phase !== "over" ? c.flash[i] / CC.FLASH : 0);
+    pb.root.visible = (!g.found || state.phase === "over") && !(state.role === "seek" && state.phase === "head");
+  });
+  for (let i = state.games.length; i < posed.length; i++) if (posed[i]) posed[i].root.visible = false;
+  for (let h = 0; h < CC.MAX_H; h++) {
+    const d = state.decoyGames?.[h];
+    if (!d) { if (posedDecoys[h]) posedDecoys[h].root.visible = false; continue; }
+    const fresh = !posedDecoys[h], pb = posedDecoys[h] ??= make(), at = [c.dcen[h][0], c.dfoot[h], c.dcen[h][2]];
+    pb.setPose(c.dshape[h]); pb.setColours(c.dbody[h]); pb.setPlace(at, c.dyaw[h], c.dsquash[h], true);
+    if (fresh) pb.place(1);
+    pb.update(dt, at, state.phase !== "over" ? c.dflash[h] / CC.FLASH : 0);
+    pb.root.visible = !d.found && !(state.role === "seek" && state.phase === "head");
+  }
+}
 function updateBodies() {
   if (!scene || !state.game) return;
+  if (state.brain === "cont" && state.bodyKit && state.cg) { updatePosedBodies(); return; }
   state.games.forEach((g, i) => {
     ensureBodyMesh(i);
     const m = bodyMeshes[i], at = hiderNow(g);
@@ -261,6 +417,7 @@ function updateBodies() {
     m.visible = (!g.found || state.phase === "over") && !(state.role === "seek" && state.phase === "head");   // nothing to see while your eyes are closed
   });
   for (let i = state.games.length; i < bodyMeshes.length; i++) if (bodyMeshes[i]) bodyMeshes[i].visible = false;
+  if (state.brain === "cont") updateDecoys();
 }
 const markerGoal = { x: 0, z: 0, yaw: 0 };
 function updateMarker(dt) {
@@ -268,6 +425,11 @@ function updateMarker(dt) {
   const k = 1 - Math.exp(-dt * 10), m = seekerMarker;
   m.position.x += (markerGoal.x - m.position.x) * k; m.position.z += (markerGoal.z - m.position.z) * k; m.position.y = EYE;
   let dy = -markerGoal.yaw - m.rotation.y; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); m.rotation.y += dy * k;
+  // v5 hiders start beside the waiting seeker: keep its big model out of the way while it stands right at your camera
+  if (state.role === "hide" && state.brain === "cont" && state.cg && camera) {
+    const near = Math.hypot(camera.position.x - m.position.x, camera.position.z - m.position.z) < 1.6;
+    m.visible = state.cam !== "eyes" && state.phase !== "setup" && !(near && state.phase === "head");
+  }
 }
 
 function refreshStrokes() {
@@ -455,7 +617,7 @@ function jump() {
     setFloor(g, p[0], p[1]);
   }
   g.anim = { from: before, to: g.free.pos.slice(), t0: performance.now(), dur: 280 };
-  state.movedDist += 0.6;
+  state.movedDist += 0.6; state.jumpedTick = true;
   banner(attached() ? `You jumped ${KIND_NAMES[g.free.kind]}. WASD crawls to the next spot, R/F climbs, Space drops down.` : "You dropped to the floor.");
 }
 function crawl(k) {
@@ -484,10 +646,10 @@ function crawl(k) {
 }
 function livePaint() {
   if (state.role !== "hide" || !(state.phase === "play" || state.phase === "head")) return;
+  if (state.brain === "cont" && state.cg) { contPaintPerson(); return; }      // v5: the rules hold strokes to one every 0.5 s
   const now = performance.now();
   if (now - state.lastPaint < 800) return;
   state.lastPaint = now;
-  if (state.brain === "cont" && state.cg) { contPaintPerson(); return; }
   const g = state.game, fromCamera = state.move === "free" && state.cam !== "eyes";
   const o = fromCamera ? dir8(player.yaw + Math.PI) : g.towardSeeker();
   g.paintBody(o);
@@ -558,6 +720,21 @@ function drawMap() {
     mctx.fillStyle = h.found ? "#6e6b82" : you ? "#ffffff" : "#ffd2a8"; mctx.strokeStyle = "#ff5a2d"; mctx.lineWidth = 3;
     mctx.beginPath(); mctx.arc(x, z, you ? 8 : 6.5, 0, 7); mctx.fill(); mctx.stroke();
   });
+  // decoys: dashed rings (a cross once shot)
+  if (state.brain === "cont") (state.decoyGames || []).forEach((d) => {
+    if (!d || !(hide || over || d.found)) return;
+    const x = mx(d.free.pos[0]), z = mz(d.free.pos[2]);
+    mctx.strokeStyle = d.found ? "#8f8ca3" : "#ffd2a8"; mctx.lineWidth = 2;
+    if (d.found) { mctx.beginPath(); mctx.moveTo(x - 4, z - 4); mctx.lineTo(x + 4, z + 4); mctx.moveTo(x + 4, z - 4); mctx.lineTo(x - 4, z + 4); mctx.stroke(); }
+    else { mctx.setLineDash([3, 3]); mctx.beginPath(); mctx.arc(x, z, 6.5, 0, 7); mctx.stroke(); mctx.setLineDash([]); }
+  });
+  // after a free-roam round: the seeker's path, and a line for every moment it looked straight at you and missed you
+  if (over && state.brain === "cont" && state.trail?.length > 1) {
+    mctx.strokeStyle = "rgba(182,197,255,0.55)"; mctx.lineWidth = 2; mctx.setLineDash([4, 4]);
+    mctx.beginPath(); state.trail.forEach(([x, z], i) => (i ? mctx.lineTo(mx(x), mz(z)) : mctx.moveTo(mx(x), mz(z)))); mctx.stroke(); mctx.setLineDash([]);
+    mctx.strokeStyle = "rgba(255,214,90,0.75)"; mctx.lineWidth = 1.5;
+    for (const [sx, sz, hx, hz] of state.overlookLines || []) { mctx.beginPath(); mctx.moveTo(mx(sx), mz(sz)); mctx.lineTo(mx(hx), mz(hz)); mctx.stroke(); }
+  }
   // the seeker
   if (state.phase !== "setup") {
     const fp = state.move === "free" && !hide, cs = state.brain === "cont" && state.cg && hide ? state.cg : null;
@@ -575,7 +752,7 @@ function drawMap() {
 
 function drawLegend() {
   const items = state.phase === "setup" ? KIND_NAMES.map((n, k) => [KIND_COL[k], n]) :
-    state.role === "hide" ? [["#ffffff", "you"], ["#ffd2a8", "AI teammates"], ["#b6c5ff", "AI seeker"]].concat(state.brain === "cont" ? [] : [["#7fd0a8", "blend sheet"], ["#ff5a2d", "loud sheet"]])
+    state.role === "hide" ? [["#ffffff", "you"], ["#ffd2a8", "AI teammates"], ["#b6c5ff", "AI seeker"]].concat(state.brain === "cont" ? [["transparent", "dashed ring: decoy"]] : [["#7fd0a8", "blend sheet"], ["#ff5a2d", "loud sheet"]])
       : [["#ffffff", "you"], ["#8f8ca3", "caught"], ["#3a3e66", "where you have been"]];
   $("legend").innerHTML = items.map(([c, n]) => `<span><i style="background:${c}"></i>${n}</span>`).join("");
 }
@@ -591,11 +768,27 @@ function hud() {
   const secs = cont ? Math.max(0, Math.ceil((CC.T_MAX - state.cg.t) * CC.DT))
     : state.move === "free" ? Math.max(0, Math.ceil(((RULES.max_steps - g.t) * state.tickMs) / 1000)) : null;
   const items = [secs !== null ? [secs, "seconds", secs <= 10] : [RULES.max_steps - g.t, "steps left", RULES.max_steps - g.t <= 20]];
+  if (cont && state.role === "hide" && state.phase === "head") {
+    const head = Math.max(0, Math.ceil((CC.HEAD - state.cg.t) * CC.DT));
+    items[0] = [head, "head start", head <= 5];
+  }
   items.push(state.role === "seek" ? [`${caught}/${n}`, "caught", false] : [`${n - caught}/${n}`, "hiders left", false]);
-  const ammo = cont ? state.cg.ammo : RULES.ammo - g.shots, full = cont ? CC.AMMO : RULES.ammo;
-  items.push([`${ammo}/${full}`, "pellets", ammo <= 2]);
-  if (!cont) items.push([burned, "paint burned", false]);
+  if (cont) {
+    const c = state.cg;
+    items.push([`${c.ammo}/${CC.STRIKES}`, "misses left", c.ammo <= 1]);
+    if (state.role === "hide" && c.alive[0]) {
+      const fit = c.fit(0);
+      items.push([fit < 1 ? `−${Math.round((1 - fit) * 100)}%` : "none", "pose blend here", false]);
+      items.push([c.scool[0] ? `${(c.scool[0] * CC.DT).toFixed(1)} s` : "ready", "pose change", false]);
+      items.push([!c.dUsed[0] ? "ready" : c.dOn[0] ? "standing" : "shot", "decoy", false]);
+    }
+  } else {
+    const ammo = RULES.ammo - g.shots;
+    items.push([`${ammo}/${RULES.ammo}`, "pellets", ammo <= 2]);
+    items.push([burned, "paint burned", false]);
+  }
   $("hud").innerHTML = items.map(([v, l, hot]) => `<div class="stat"><b${hot ? ' class="hot"' : ""}>${v}</b><span>${l}</span></div>`).join("");
+  renderKit();
 }
 let noiseTimer = null;
 function showNoise(h) {
@@ -603,7 +796,11 @@ function showNoise(h) {
   el.firstElementChild.style.transform = `rotate(${h[0] * 45}deg)`;
   el.classList.add("on"); clearTimeout(noiseTimer); noiseTimer = setTimeout(() => el.classList.remove("on"), 700);
 }
-const banner = (t) => { $("banner").textContent = t; };
+let bannerTimer = 0;
+const banner = (t) => {
+  const b = $("banner"); b.textContent = t; b.classList.remove("faded"); clearTimeout(bannerTimer);
+  if (t) bannerTimer = setTimeout(() => { if (state.phase === "head" || state.phase === "play") b.classList.add("faded"); }, 7000);
+};
 function countdown(text, sub) {
   const el = $("countdown");
   el.hidden = text === null;
@@ -629,6 +826,27 @@ function pickPlans(n, avoid = []) {         // n AI hider plans at different pla
 }
 function aiHider(w, plan) { const g = new Game(w, state.shapes[plan.shape]); g.plan = plan; g.livePaint = true; return g; }
 
+const K = (...ks) => ks.map((k) => `<kbd>${k}</kbd>`).join("");
+function keyHelp() {
+  const cont = state.brain === "cont", line = (keys, text) => `<span>${keys} ${text}</span>`;
+  if (state.role === "seek") return [
+    line(K("W", "A", "S", "D"), "move, mouse looks (click to lock it, Esc frees it)"),
+    line(K("Shift"), "run"),
+    line(K("Click") + K("Space"), "shoot, from within 3 m"),
+    cont ? line("", `A hit is free. Each miss costs one of ${CC.STRIKES} strikes, and a decoy counts as a miss.`) : line("", `${RULES.ammo} pellets.`),
+  ].join("");
+  return [
+    line(K("W", "A", "S", "D"), "move, mouse looks around"),
+    line(K("Shift"), "run"),
+    line(K("Space"), "jump onto the nearest wall or furniture" + (cont ? "; on a wall " + K("R") + K("F") + " climb" : "")),
+    cont ? line(K("1") + "&ndash;" + K("6"), "change pose") : line(K("P"), "repaint to match the room"),
+    cont ? line(K("C") + K("E") + K("P"), "next body part, pick up the colour under the dot, paint") : "",
+    cont ? line(K("Q"), "leave a decoy, once, after the head start") : "",
+    cont ? line("", "Stand still and the camera can circle you to check your paint.") : "",
+    line(K("M") + K("V"), "map, AI view"),
+  ].join("");
+}
+
 function newRound() {
   stopTimers();
   if (document.pointerLockElement) document.exitPointerLock?.();
@@ -637,16 +855,19 @@ function newRound() {
   clearBodies();
   $("over").hidden = true;
   $("start").hidden = true;
+  document.body.classList.remove("big-map");
   const free = state.move === "free";
   $("where").textContent = `${state.version === "v1" ? "v1 · grid steps" : "v2 · free roam"} · you ${state.role}`;
   $("seekpad").hidden = state.role !== "seek" || free; $("hidepad").hidden = state.role !== "hide" || free;
   $("freehelp").hidden = !free; $("camtoggle2").hidden = state.role !== "hide";
-  $("freekeys").innerHTML = state.role === "seek"
-    ? "<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to move, mouse to look (click the view to lock the mouse, <kbd>Esc</kbd> frees it), arrows also turn, hold <kbd>Shift</kbd> to run, click or <kbd>Space</kbd> to shoot. You have " + RULES.ammo + " pellets."
-    : "<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to move, mouse to look around you, hold <kbd>Shift</kbd> to run. <kbd>Space</kbd> jumps onto the nearest wall or furniture and back down; on a wall <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> crawl and <kbd>R</kbd>/<kbd>F</kbd> climb. <kbd>P</kbd> repaints your body to match the room as seen from your camera. The AI hears you move within 3 m.";
+  $("freekeys").innerHTML = keyHelp();
   $("touch").hidden = !free;
   $("tshoot").hidden = state.role !== "seek"; $("tjump").hidden = state.role !== "hide"; $("tpaint").hidden = state.role !== "hide";
-  $("cross").hidden = state.role !== "seek";
+  $("tshape").hidden = state.role !== "hide" || state.brain !== "cont";
+  $("tdecoy").hidden = state.role !== "hide" || state.brain !== "cont";
+  $("cross").hidden = state.role !== "seek" && !(free && state.brain === "cont");
+  $("cross").classList.toggle("dot", state.role !== "seek");
+  $("tshape").textContent = "Pose";
   state.cam = free && state.role === "hide" ? "behind" : "eyes";
   $("camtoggle2").textContent = "Camera: behind you";
   $("camtoggle").textContent = "Camera: AI's eyes";
@@ -661,7 +882,7 @@ function newRound() {
     startPlay();
   } else {
     state.phase = "setup";
-    $("setupbox").hidden = false; $("sheetsetup").hidden = false; $("aiplan").hidden = false;
+    $("setupbox").hidden = false; $("sheetsetup").hidden = false; $("aiplan").hidden = false; $("setuptitle").textContent = "Pick your shape";
     const g = new Game(w, state.shapes[state.shape]);
     state.games = [g]; state.game = g;
     state.sheets.fill(NONE); state.farStrokes = []; state.bodyDir = null;
@@ -705,6 +926,11 @@ function renderBodyCompass() {
     : `<button type="button" data-b="${o}" class="${state.bodyDir === o ? "body" : ""}">${arrows[o]}</button>`).join("");
 }
 function renderShapes() {
+  if (state.brain === "cont") {
+    const k = poseIdx();
+    $("shapes").innerHTML = CSHAPES.map((s, i) => `<button type="button" data-shape="${s}" aria-pressed="${i === k}">${POSE_NAMES[i]}</button>`).join("");
+    return;
+  }
   $("shapes").innerHTML = SHAPES.map((s) => `<button type="button" data-shape="${s}" aria-pressed="${s === state.shape}">${SHAPE_NAMES[s]}</button>`).join("");
 }
 
@@ -794,8 +1020,11 @@ function endRound() {
   if (document.pointerLockElement) document.exitPointerLock?.();
   const lead = state.game, n = state.games.length, caught = state.games.filter((h) => h.found).length;
   const when = state.brain === "cont" && state.cg ? `${Math.round(state.cg.t * CC.DT)} s` : state.move === "free" ? `${Math.round((lead.t * state.tickMs) / 1000)} s` : `${lead.t} steps`;
-  const ammo = state.brain === "cont" && state.cg ? CC.AMMO : RULES.ammo;
-  if (state.role === "seek") banner(caught === n ? `You caught ${n > 1 ? `all ${n}` : "it"} after ${when}!` : `Round over: you caught ${caught} of ${n}. ${lead.shots >= ammo ? "You ran out of pellets. " : ""}The ones you missed are on the map now.`);
+  const cont = state.brain === "cont" && state.cg, ammo = cont ? CC.STRIKES : RULES.ammo;
+  const out = cont ? state.cg.ammo <= 0 : lead.shots >= ammo;
+  if (state.role === "seek") banner(caught === n ? `You caught ${n > 1 ? `all ${n}` : "it"} after ${when}!` : `Round over: you caught ${caught} of ${n}. ${out ? (cont ? `You missed ${CC.STRIKES} times, so the hiders win. ` : "You ran out of pellets. ") : ""}The ones you missed are on the map now.`);
+  else if (cont) banner(lead.found ? `The AI caught you after ${when}, ${KIND_NAMES[lead.hiderPos().kind]}. It caught ${caught} of ${n} hiders.`
+    : `You survived! ${out ? `The AI missed ${CC.STRIKES} times and struck out. ` : ""}It caught ${caught} of ${n} hiders${state.overlookTicks ? ` and looked right past you for ${(state.overlookTicks * CC.DT).toFixed(1)} s` : ""}.`);
   else banner(lead.found ? `The AI caught you after ${when}, ${KIND_NAMES[lead.hiderPos().kind]}. It caught ${caught} of ${n} hiders.` : `You survived! The AI caught ${caught} of ${n} hiders and fired ${lead.shots} of ${ammo} pellets.`);
   showOver(caught, n, when, ammo);
   if (scene) { updateBodies(); refreshStrokes(); }
@@ -805,18 +1034,22 @@ function endRound() {
 
 function showOver(caught, n, when, ammo) {
   const lead = state.game, seek = state.role === "seek";
-  const shots = state.brain === "cont" && state.cg ? CC.AMMO - state.cg.ammo : lead.shots;
+  const cont = state.brain === "cont" && state.cg;
+  const shots = cont ? CC.STRIKES - state.cg.ammo : lead.shots;
   const win = seek ? caught === n : !lead.found;
   const t = $("overtitle");
   t.textContent = seek ? (win ? "You found them all" : caught ? `You found ${caught} of ${n}` : "They stayed hidden") : (win ? "You stayed hidden" : "The AI found you");
   t.className = win ? "win" : "lose";
   $("overkicker").textContent = `Round over · ${state.version === "v1" ? "v1 grid steps" : "v2 free roam"} · you ${state.role}`;
   $("overmsg").textContent = $("banner").textContent;
-  $("overstats").innerHTML = [[when, seek ? "Time" : win ? "Survived" : "Caught at"], [`${caught}/${n}`, "Caught"], [`${shots}/${ammo}`, "Pellets"]]
+  const third = cont ? (seek ? [`${shots}/${ammo}`, "Misses"] : [`${(state.overlookTicks * CC.DT).toFixed(1)} s`, "Overlooked"]) : [`${shots}/${ammo}`, "Pellets"];
+  if (cont && !seek && state.overlookTicks) $("overmsg").textContent += " The yellow lines on the map are the moments it looked right at you from within 4 m and missed you.";
+  $("overstats").innerHTML = [[when, seek ? "Time" : win ? "Survived" : "Caught at"], [`${caught}/${n}`, "Caught"], third]
     .map(([v, l]) => `<div><dt>${v}</dt><dd>${l}</dd></div>`).join("");
   $("over").hidden = false;
 }
 $("again").addEventListener("click", () => newRound());
+$("swap").addEventListener("click", () => { pressRole(state.role === "seek" ? "hide" : "seek"); newRound(); });
 $("tomenu").addEventListener("click", () => $("newround").click());
 
 // ------------------------------------------------------------------ the AI's turns
@@ -904,7 +1137,7 @@ function freeHideTick() {                  // free roam, you hide: the AI seeker
 // your position, view and shots go into the same game, so the AI reacts to you exactly as it did in training.
 async function loadContAgents() {
   try {
-    const res = await fetch("agents/cont.json");
+    const res = await fetch("agents/cont.json?v=11");
     if (!res.ok) throw new Error(String(res.status));
     const doc = await res.json();
     state.contAgents = { label: doc.label, iteration: doc.iteration, seeker: loadNet(doc.nets.seeker), hider: loadNet(doc.nets.hider) };
@@ -913,7 +1146,48 @@ async function loadContAgents() {
   }
   document.querySelector('#versions [data-ver="v2"]').hidden = !state.contAgents;
   if (!state.contAgents) pressVersion("v1");
-  else $("agentinfo").textContent += ` Free-moving agents: ${state.contAgents.label}.`;
+  agentLabel();
+}
+// shapes and the AI seeker modelled in Blender (blender/assets.py), sampled into splats
+async function loadAssets3d() {
+  try {
+    const doc = await (await fetch("agents/assets3d.json")).json();
+    const dec = (b) => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return new Float32Array(u.buffer); };
+    // assets face +x; game bodies face +z (smallBody), so turn them a quarter turn: (x, y, z) -> (-z, y, x)
+    const R = [0, 0, -1, 0, 1, 0, 1, 0, 0];
+    const turn = (xyz, cov) => {
+      const n = xyz.length / 3, X = new Float32Array(3 * n), C = new Float32Array(9 * n);
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < 3; j++) X[3 * i + j] = R[3 * j] * xyz[3 * i] + R[3 * j + 1] * xyz[3 * i + 1] + R[3 * j + 2] * xyz[3 * i + 2];
+        for (let p = 0; p < 3; p++) for (let q = 0; q < 3; q++) {
+          let v = 0;
+          for (let k = 0; k < 3; k++) for (let l = 0; l < 3; l++) v += R[3 * p + k] * cov[9 * i + 3 * k + l] * R[3 * q + l];
+          C[9 * i + 3 * p + q] = v;
+        }
+      }
+      return [X, C];
+    };
+    state.shapes3d = {};
+    for (const [name, s] of Object.entries(doc.shapes)) {
+      const [xyz, cov] = turn(dec(s.xyz), dec(s.cov));
+      state.shapes3d[name] = { xyz, cov, rgb: new Float32Array(xyz.length).fill(0.92), height: name === "figure" ? 1.72 : s.height, name: name + "3d" };
+    }
+    const sk = doc.seeker, sx = dec(sk.xyz), sc = dec(sk.cov), sr = dec(sk.rgb), list = [];
+    for (let i = 0; i < sk.n; i++) list.push({ x: sx[3 * i], y: sx[3 * i + 1], z: sx[3 * i + 2], cov: sc.subarray(9 * i, 9 * i + 9), r: sr[3 * i], g: sr[3 * i + 1], b: sr[3 * i + 2], a: 0.99 });
+    state.seekerSplats = list;
+    if (scene && seekerMarker && Spark) {
+      const m = splatMesh(list);
+      for (const ch of seekerMarker.children.slice(0, 2)) ch.visible = false;     // the old head and cone
+      seekerMarker.add(m);
+    }
+  } catch (e) {
+    console.warn("no Blender assets", e);
+  }
+  try {
+    if (THREE && Spark) state.bodyKit = bodyKit(await (await fetch("agents/body.json?v=6")).json(), { THREE, Spark, covToSplat });
+  } catch (e) {
+    console.warn("no posed body, falling back to the flat figure", e);
+  }
 }
 async function loadContWorld(key) {
   if (!state.contAgents || state.contWorlds[key]) return;
@@ -929,37 +1203,72 @@ function syncAI(g, h) {                    // the AI hider h's body follows the 
 }
 function syncPerson() {                    // you, as hider 0, go into the continuous game
   const c = state.cg, f = state.game.free;
-  c.hx[0] = f.pos[0]; c.hy[0] = f.pos[1]; c.hz[0] = f.pos[2]; c.squash[0] = f.squash; c.hyaw[0] = player.yaw; c.spot[0] = -1;
+  c.hx[0] = f.pos[0]; c.hy[0] = f.pos[1]; c.hz[0] = f.pos[2]; c.squash[0] = f.squash; c.spot[0] = -1;
+  // your body turns the way you look only while you move: standing still, the camera can circle you to check your paint
+  if (state.personYaw == null || state.movedDist > 0.001) state.personYaw = player.yaw;
+  if (!Number.isNaN(f.face) && f.kind !== FLOOR_KIND) state.personYaw = f.face;   // on a wall or furniture: the spot's facing
+  c.hyaw[0] = state.personYaw;
+  c.kindOverride[0] = f.kind;
 }
 function paintVisual(g, h) {               // recolour the body splats with the room behind them, as seen from the paint viewpoint
+  if (state.brain === "cont" && state.cg && state.cg.body[h] && Array.isArray(state.cg.body[h][0])) {   // v5: the flat view shows the paint's average
+    const avg = [0, 1, 2].map((j) => state.cg.body[h].flat().reduce((a, col) => a + col[j], 0) / 8);
+    for (let i = 0; i < g.nBody; i++) g.splats.rgb.set(avg, 3 * i);
+    g.baseRgb = g.splats.rgb.slice(0, 3 * g.nBody);
+    return;
+  }
   const c = state.cg, cw = c.w, cen = c.centre(h), yaw = c.paintDir[h];
   const vp = [cen[0] + CC.PAINT_FROM * Math.cos(yaw), cw.floor + CC.EYE, cen[2] + CC.PAINT_FROM * Math.sin(yaw)];
   const p = g.hiderPos(), toward = [vp[0], vp[2]], { xyz } = smallBody(g.fig, p.pos, p.face, p.squash, toward);
   for (let i = 0; i < g.nBody; i++) g.splats.rgb.set(cw.behind(vp, [xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]]), 3 * i);
+  g.baseRgb = g.splats.rgb.slice(0, 3 * g.nBody);
   // the paint only lines up with the room at the angle it was painted, so the body keeps that angle
   g.faceLock = { at: p.pos.slice(), floor: Number.isNaN(p.face), yaw: Number.isNaN(p.face) ? Math.atan2(toward[1] - p.pos[2], toward[0] - p.pos[0]) : p.face };
 }
+// v3: a new shape keeps its paint; a fresh coat or a new shape shimmers for a second (the AI seeker can notice it)
+function contReshape(g, h) {
+  const c = state.cg;
+  g.fig = contFig(c.shape[h]);
+  if (state.bodyKit) return;                 // the posed body takes its pose and paint from the rules every frame
+  if (c.painted[h]) paintVisual(g, h);
+  else { g.splats.rgb.fill(0.92, 0, 3 * g.nBody); g.baseRgb = g.splats.rgb.slice(0, 3 * g.nBody); }
+}
+function shimmer(g, h) {
+  const c = state.cg, f = c.flash[h], n = 3 * g.nBody;
+  if (!g.baseRgb || g.baseRgb.length !== n) g.baseRgb = g.splats.rgb.slice(0, n);
+  if (f > 0 && c.alive[h]) {
+    const p = (0.5 * f) / CC.FLASH;
+    for (let i = 0; i < g.nBody; i++) {
+      const lit = Math.random() < p;
+      for (let j = 0; j < 3; j++) g.splats.rgb[3 * i + j] = lit ? 1.0 : g.baseRgb[3 * i + j];
+    }
+    g.shimmering = true;
+  } else if (g.shimmering) { g.splats.rgb.set(g.baseRgb); g.shimmering = false; }
+}
+function contShapes() { return state.shapes3d || state.shapes; }
 function contGames() {
   const w = state.worlds[state.apt], c = state.cg;
   state.shapes ??= makeShapes(state.agents.figure);
   state.games = [];
   for (let h = 0; h < state.nHiders; h++) {
-    const g = new Game(w, state.shapes[CSHAPES[c.shape[h]]]);
+    const g = new Game(w, contFig(c.shape[h]));
     g.reset(0, []); g.livePaint = false;
-    g.splats.rgb.fill(0.92, 0, 3 * g.nBody);
+    g.splats.rgb.fill(0.92, 0, 3 * g.nBody); g.baseRgb = g.splats.rgb.slice(0, 3 * g.nBody);
     syncAI(g, h);
     state.games.push(g);
   }
   state.game = state.games[0]; state.game.others = state.games.slice(1);
+  state.decoyGames = [null, null, null];
   if (state.role === "hide") setFloor(state.game, c.hx[0], c.hz[0]);
 }
 function contSetup() {
   state.cg = new ContGame(state.contWorlds[state.apt], state.nHiders);
   if (state.role === "seek") { startContRound(); return; }
   state.phase = "setup";
-  state.cg.shape[0] = CSHAPES.indexOf(state.shape);
+  state.cg.shape[0] = poseIdx();
   contGames();
   $("setupbox").hidden = false; $("sheetsetup").hidden = true; $("aiplan").hidden = true;
+  $("setuptitle").textContent = "Pick your starting pose";
   renderShapes();
   clearBodies();
   if (scene) { updateBodies(); refreshStrokes(); seekerMarker.visible = false; }
@@ -968,38 +1277,42 @@ function contSetup() {
   Object.assign(camGoal, { x: c.sx - 1.6 * Math.cos(player.yaw), y: EYE + 0.4, z: c.sz - 1.6 * Math.sin(player.yaw), yaw: player.yaw, pitch: -0.35 });
   drawLegend(); drawMap(); hud(); drawContAI();
   $("maptitle").textContent = "Map";
-  banner("Pick your shape, then start. Everyone begins at the entrance and you get a 6 second head start.");
+  banner(`Pick a pose to start in, then start the round. Everyone begins at the entrance; you get ${Math.round(CC.HEAD * CC.DT)} seconds to hide and paint.`);
 }
 function contPreviewBody() {
   const c = state.cg;
-  c.shape[0] = CSHAPES.indexOf(state.shape);
-  state.games[0].fig = state.shapes[state.shape];
+  c.shape[0] = poseIdx();
+  state.games[0].fig = contFig(poseIdx());
   clearBodies();
   if (scene) updateBodies();
 }
 function startContRound() {
   const c = state.cg;
-  state.paintGate = [];
-  if (state.role === "hide") c.shape[0] = CSHAPES.indexOf(state.shape);
+  state.overlookTicks = 0; state.jumpedTick = false; state.trail = []; state.overlookLines = [];
+  if (state.role === "hide") c.shape[0] = poseIdx();
   contGames();
   $("setupbox").hidden = true;
-  if (state.role === "seek") Object.assign(player, { x: c.sx, z: c.sz, yaw: c.syaw, pitch: 0 });
+  if (state.role === "seek") {
+    const ring = openRing(c.sx, c.sz);
+    Object.assign(player, { x: c.sx, z: c.sz, yaw: ring ? mostOpen(ring) : c.syaw, pitch: 0 });
+  }
   else { player.yaw = c.hyaw[0]; player.pitch = -0.25; }
   state.cam = state.role === "hide" ? "behind" : "eyes";
+  state.personYaw = null; state.strokes = 0; state.picking = false;
   state.movedDist = 0; state.lastShot = 0; state.phase = "head";
   clearBodies();
   if (scene) { updateBodies(); refreshStrokes(); }
   drawLegend(); hud(); drawMap(); drawContAI();
   placeCamera(true);
   if (freeCamActive()) freeCamera(1);
-  countdown("6", state.role === "seek" ? "Eyes closed. The hiders are hiding." : "Head start: hide before the seeker opens its eyes.");
-  banner(state.role === "seek" ? `${state.nHiders} free-moving AI hider${state.nHiders > 1 ? "s are" : " is"} running off to hide. They can climb walls and furniture and repaint themselves to match the room.`
-    : "Head start! Run and hide. The free-moving AI seeker is waiting at the entrance with its eyes closed.");
+  const headSecs = Math.round(CC.HEAD * CC.DT);
+  countdown(state.role === "seek" ? String(headSecs) : null, "Eyes closed. The hiders are hiding and painting.");
+  banner(state.role === "seek" ? `${state.nHiders} AI hider${state.nHiders > 1 ? "s are" : " is"} running off to hide. They bend into poses and paint themselves, part by part, to match the room.`
+    : `You have ${headSecs} seconds before the seeker opens its eyes. Find a spot, pick a pose, then paint each body part, front and back, to match what is behind it.`);
   stopTimers();
   state.timer = setInterval(contTick, CC.DT * 1000);
 }
 
-const AI_PAINT_GAP = 6;                    // ticks of 0.25 s, so 1.5 s
 function contTick() {
   const c = state.cg, lead = state.game, seek = state.role === "seek", A = state.contAgents;
   if (!c || !(state.phase === "head" || state.phase === "play")) return;
@@ -1009,19 +1322,16 @@ function contTick() {
     lead.visited[state.worlds[state.apt].nearestOpen(player.x, player.z)] = 1;
   } else {
     syncPerson();
-    c.hspeed[0] = state.movedDist / CC.DT; c.noisy[0] = c.alive[0] && state.movedDist > CC.NOISY_SPEED * CC.DT; state.movedDist = 0;
+    c.hspeed[0] = state.movedDist / CC.DT; c.noisy[0] = c.alive[0] && (state.movedDist > CC.NOISY_SPEED * CC.DT || state.jumpedTick); state.movedDist = 0;
+    c.hturn[0] = 0;                       // your body does not turn with the camera
+    c.jumped[0] = state.jumpedTick; state.jumpedTick = false;
   }
   const o = c.obs();
   const hCont = [null, null, null], hDisc = [0, 0, 0];
   for (let h = 0; h < CC.MAX_H; h++) {
     if (!c.active[h] || !c.alive[h] || (!seek && h === 0)) continue;
     const a = netAct(A.hider, o.hide[h], { noise: 0.5 });
-    hCont[h] = a.cont; hDisc[h] = a.button;
-    if (a.button === 2) {                  // repaint cooldown: 1.5 s after moving, 3 s when standing still
-      const L = state.paintGate[h], moved = L ? Math.hypot(c.hx[h] - L.x, c.hz[h] - L.z) : 9;
-      if (L && c.t - L.t < (moved >= 0.3 ? AI_PAINT_GAP : 2 * AI_PAINT_GAP)) hDisc[h] = 0;
-      else state.paintGate[h] = { t: c.t, x: c.hx[h], z: c.hz[h] };
-    }
+    hCont[h] = a.cont.map((v, i) => (i >= 3 ? a.mean[i] : v)); hDisc[h] = a.button;   // paint with its best-guess colour (moves keep half the noise); the rules hold paint to once every 0.5 s
   }
   let sAct = null;
   if (!seek) sAct = netAct(A.seeker, o.seek, { noise: 0.5 });
@@ -1031,19 +1341,27 @@ function contTick() {
     if (!seek && h === 0) { g.found = !c.alive[0]; return; }
     syncAI(g, h);
     animate(g, before[h], CC.DT * 1000 * 0.95);
-    if (hDisc[h] === 2 && c.alive[h]) paintVisual(g, h);
+    if (info.shifted.includes(h)) contReshape(g, h);
+    else if (info.painted.includes(h)) paintVisual(g, h);
   });
-  lead.t = c.t; lead.shots = CC.AMMO - c.ammo;
+  state.games.forEach((g, h) => shimmer(g, h));
+  for (const h of info.decoyed) if (seek || h !== 0) makeDecoy(h);
+  for (const h of info.decoyShot) if (state.decoyGames[h]) state.decoyGames[h].found = true;
+  if (!seek && info.overlooked.includes(0)) { state.overlookTicks += 1; state.overlookLines.push([c.sx, c.sz, c.hx[0], c.hz[0]]); }
+  if (c.t >= CC.HEAD) state.trail.push([c.sx, c.sz]);
+  lead.t = c.t; lead.shots = CC.STRIKES - c.ammo;
   state.contSense = { seek: o.seek, act: sAct };
   if (info.shot) shotBeam({ x: c.sx, z: c.sz, yaw: c.syaw });
   if (!seek && info.caught.length) banner(info.caught.includes(0) ? "The AI caught you!" : "The AI caught one of your teammates!");
-  else if (!seek && info.shot) banner(`The AI seeker fired and missed. ${c.ammo} pellets left.`);
+  else if (!seek && info.decoyShot.length) banner(`The AI seeker shot ${info.decoyShot.includes(0) ? "your" : "a teammate's"} decoy. That cost it a strike${c.ammo > 0 ? `; it can miss ${c.ammo} more time${c.ammo > 1 ? "s" : ""}` : " and it struck out"}.`);
+  else if (!seek && info.decoyed.some((h) => h !== 0)) banner("One of your AI teammates left a decoy (the dashed ring on the map).");
+  else if (!seek && info.shot) banner(c.ammo > 0 ? `The AI seeker fired and missed. It can miss ${c.ammo} more time${c.ammo > 1 ? "s" : ""}.` : "The AI seeker missed again and struck out.");
   if (state.phase === "head") {
     if (c.t >= CC.HEAD) {
       state.phase = "play"; countdown(null);
-      banner(seek ? `Go! Catch them with a shot from within 3 m. The shot sprays about 24 degrees either side of the crosshair. ${CC.AMMO} pellets.`
-        : "The AI seeker is moving. Stay out of its sight, climb somewhere, or press P to repaint yourself.");
-    } else countdown(String(Math.ceil((CC.HEAD - c.t) * CC.DT)), seek ? "Eyes closed. The hiders are hiding." : "Head start: hide before the seeker opens its eyes.");
+      banner(seek ? `Go! Catch them with a shot from within 3 m. The shot sprays about 24 degrees either side of the crosshair. Hits are free; ${CC.STRIKES} misses and you lose.`
+        : "The AI seeker is moving. Stay out of its sight, hold still, and touch up your paint where it shows.");
+    } else if (seek) countdown(String(Math.ceil((CC.HEAD - c.t) * CC.DT)), "Eyes closed. The hiders are hiding and painting.");
   }
   if (scene) { updateBodies(); placeCamera(); }
   hud(); drawMap(); drawContAI();
@@ -1052,28 +1370,144 @@ function contTick() {
 
 function contShoot() {
   const c = state.cg, lead = state.game;
-  if (c.ammo <= 0) { banner("Out of pellets."); return; }
+  if (c.ammo <= 0) { banner(`You missed ${CC.STRIKES} times.`); return; }
   c.sx = player.x; c.sz = player.z; c.syaw = player.yaw;
   const k = c.shoot();
-  lead.shots = CC.AMMO - c.ammo;
+  lead.shots = CC.STRIKES - c.ammo;
   shotBeam({ x: player.x, z: player.z, yaw: player.yaw });
   if (k >= 0) state.games[k].found = true;
+  const popped = k < 0 && c.lastDecoy >= 0 && state.decoyGames[c.lastDecoy];
+  if (popped) popped.found = true;
   const left = state.games.filter((h) => !h.found).length;
-  banner(k >= 0 ? (left ? `Got one! ${left} still hiding.` : "Got them all!") : `Missed. ${c.ammo} pellets left.`);
+  banner(k >= 0 ? (left ? `Got one! ${left} still hiding.` : "Got them all!") : popped ? `That was a decoy! It cost you a strike${c.ammo > 0 ? `; you can miss ${c.ammo} more time${c.ammo > 1 ? "s" : ""}` : ", and that was your last one"}.` : c.ammo > 0 ? `Missed. You can miss ${c.ammo} more time${c.ammo > 1 ? "s" : ""}.` : `That was miss number ${CC.STRIKES}. The hiders win.`);
   if (scene) updateBodies();
   hud(); drawMap();
   if (!left) endRound();
   else if (c.ammo <= 0) setTimeout(() => { if (state.phase === "play") endRound(); }, 1200);
 }
 
-function contPaintPerson() {
-  const c = state.cg, g = state.game;
+function contPaintPerson() {             // P (or Paint): brush the chosen half of one body part with the brush colour
+  const c = state.cg;
+  if (!c || !c.alive[0]) return;
   syncPerson();
-  const yaw = state.cam !== "eyes" ? player.yaw + Math.PI : Math.atan2(c.sz - c.hz[0], c.sx - c.hx[0]);
-  c.paint(0, yaw);
-  paintVisual(g, 0);
+  const [k, side] = state.half;
+  if (!c.stroke(0, k, side, state.brush)) return;          // the last stroke is still wet (half a second)
+  for (let h = 0; h < CC.MAX_H; h++) c.allEyes(h);
+  state.strokes = (state.strokes || 0) + 1;
   if (scene) updateBodies();
-  banner(`You repainted your body to match the room as seen from ${state.cam !== "eyes" ? "your camera" : "the AI seeker"}.`);
+  hud();
+  if (state.strokes === 1) banner("Fresh paint shimmers for half a second, and the seeker notices shimmer. Paint before it can see you.");
+}
+function contDecoy() {                    // Q (or the Decoy button): leave a frozen copy of yourself here, once a round
+  const c = state.cg;
+  if (!c || state.role !== "hide" || !(state.phase === "play" || state.phase === "head") || !c.alive[0]) return;
+  syncPerson();
+  if (!c.placeDecoy(0)) { banner(c.dUsed[0] ? "You already left your decoy this round." : "Decoys work once the hunt starts, after the head start."); return; }
+  makeDecoy(0);
+  if (scene) updateBodies();
+  hud(); drawMap();
+  banner("You left a decoy. To the AI seeker it looks exactly like you; a shot at it costs the seeker a strike. Now sneak away.");
+}
+function contShift(k) {                   // keys 1 to 6 (or the Pose button): bend into another pose
+  const c = state.cg, g = state.game;
+  if (!c || state.role !== "hide" || !(state.phase === "play" || state.phase === "head") || !c.alive[0]) return;
+  if (k === c.shape[0]) return;
+  if (!c.shift(0, k)) { banner(`You can change pose again in ${(c.scool[0] * CC.DT).toFixed(1)} s.`); return; }
+  state.shape = CSHAPES[k];
+  contReshape(g, 0); shimmer(g, 0);
+  if (scene) updateBodies();
+  hud();
+  banner(`${POSE_NAMES[k]}. ${POSE_TIPS[k]}`);
+}
+
+// ------------------------------------------------------------------ v5 paint kit
+// Pick a body part and a side (front or back), pick a colour (from the room with the eyedropper, or mix one), paint.
+// Nothing matches itself: the match numbers only say how close each half is to the room a seeker would see behind it.
+const PART_LABELS = ["Head", "Torso", "Arms", "Legs"];
+const FRONT_EYES = [7, 0, 1], BACK_EYES = [3, 4, 5];       // the rules' 8 eyes around a body; eye 0 looks at its face
+state.half = [1, 0]; state.brush = [0.92, 0.92, 0.92]; state.picking = false;
+const toHex = (c) => "#" + c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("");
+const fromHex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+const lum = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+function kitOn() {
+  return state.brain === "cont" && state.role === "hide" && state.move === "free" && !!state.cg && state.cg.alive[0] && (state.phase === "head" || state.phase === "play");
+}
+function halfMatch(c, k, side) {         // 0..1, the rules' own measure: 1 minus the colour gap (in 0.3 steps) to the room behind
+  const bg = c.allEyes(0)[k], col = c.body[0][k][side];
+  let m = 0;
+  for (const j of side === 0 ? FRONT_EYES : BACK_EYES) m += Math.min(1, (Math.abs(bg[j][0] - col[0]) + Math.abs(bg[j][1] - col[1]) + Math.abs(bg[j][2] - col[2])) / 3 / 0.3);
+  return 1 - m / 3;
+}
+function buildKit() {
+  $("kitposes").innerHTML = CSHAPES.map((s, i) => `<button type="button" data-pose="${i}" title="${POSE_TIPS[i]}"><kbd>${i + 1}</kbd>${POSE_NAMES[i]}</button>`).join("");
+  $("kitparts").innerHTML = PART_LABELS.map((name, k) => `<div class="part"><span>${name}</span>` +
+    [0, 1].map((sd) => `<button type="button" class="sw" data-k="${k}" data-s="${sd}" aria-label="${name}, ${HALF_NAMES[sd]}"><b></b></button>`).join("") + "</div>").join("");
+}
+function renderKit() {
+  const on = kitOn();
+  $("kit").hidden = !on;
+  document.body.classList.toggle("kit-on", on);
+  if (!on) { document.body.classList.remove("kit-open"); state.picking = false; return; }
+  const c = state.cg, pose = c.shape[0], flat = CSHAPES[pose] === "flat", [hk, hs] = state.half;
+  for (const b of $("kitposes").children) {
+    b.setAttribute("aria-pressed", +b.dataset.pose === pose);
+    b.classList.toggle("cool", c.scool[0] > 0 && +b.dataset.pose !== pose);
+  }
+  let front = 0, back = 0;
+  for (const b of $("kitparts").querySelectorAll(".sw")) {
+    const k = +b.dataset.k, sd = +b.dataset.s, col = c.body[0][k][sd], m = halfMatch(c, k, sd), off = flat && sd === 0;
+    if (sd === 0) front += m * PATCH_W[k]; else back += m * PATCH_W[k];
+    b.style.background = toHex(col);
+    b.style.color = lum(col) > 0.55 ? "#181b2a" : "#f6f3eb";
+    b.firstElementChild.textContent = off ? "face down" : `${Math.round(m * 100)}%`;
+    b.classList.toggle("off", off);
+    b.setAttribute("aria-pressed", k === hk && sd === hs);
+  }
+  const W = PATCH_W.reduce((a, v) => a + v, 0);
+  $("kitnote").textContent = flat ? `back ${Math.round((back / W) * 100)}% match` : `front ${Math.round((front / W) * 100)}% · back ${Math.round((back / W) * 100)}% match`;
+  $("brushchip").style.background = toHex(state.brush);
+  if (document.activeElement !== $("mix")) $("mix").value = toHex(state.brush);
+  $("kithalf").textContent = `${PART_LABELS[hk].toLowerCase()} ${HALF_NAMES[hs]}`;
+  $("pick").setAttribute("aria-pressed", state.picking);
+  const aim = aimColour();
+  if (aim) $("aimchip").style.background = toHex(aim);
+}
+function nextHalf(step) {
+  const i = (((state.half[0] * 2 + state.half[1] + step) % 8) + 8) % 8;
+  state.half = [i >> 1, i & 1];
+  renderKit();
+}
+function rayColour(o, d) {               // the room's colour where a ray from o along d first hits something (the rules' 10 cm cubes)
+  const c = state.cg;
+  return c ? c.w.behind([o.x - d.x * 0.1, o.y - d.y * 0.1, o.z - d.z * 0.1], [o.x, o.y, o.z], 12) : null;
+}
+function aimColour() {                   // what the eyedropper would pick at the dot in the middle of the view
+  if (!camera || !THREE) return null;
+  const d = new THREE.Vector3(); camera.getWorldDirection(d);
+  return rayColour(camera.position, d);
+}
+function pickAt(nx, ny) {                // nx, ny: -1..1 across the view
+  if (!camera || !THREE) return;
+  const rc = new THREE.Raycaster(); rc.setFromCamera(new THREE.Vector2(nx, ny), camera);
+  const col = rayColour(rc.ray.origin, rc.ray.direction);
+  if (!col) return;
+  state.brush = col; state.picking = false;
+  renderKit();
+  $("brushchip").classList.remove("pop"); void $("brushchip").offsetWidth; $("brushchip").classList.add("pop");
+}
+function pickAtClient(x, y) {
+  const r = $("view").getBoundingClientRect();
+  pickAt(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
+}
+function pickKey() {                     // E: with the mouse held by the view, pick at the dot; otherwise wait for a click
+  if (!kitOn()) return;
+  if (document.pointerLockElement === stage) { pickAt(0, 0); return; }
+  state.picking = !state.picking;
+  if (state.picking) {
+    banner(matchMedia("(pointer: coarse)").matches ? "Tap the room where you want the colour from." : "Click the room where you want the colour from.");
+    document.body.classList.remove("kit-open");
+  }
+  renderKit();
 }
 
 // what the free-moving seeker senses: 16 feeler rays, how much each hider stands out in its 9 view slices, hearing
@@ -1104,6 +1538,16 @@ function drawContAI() {
       ctx.fillStyle = "#b6c5ff"; ctx.fillRect(cx + Math.cos(ang) * d - 2, cy + Math.sin(ang) * d - 2, 4, 4);
     }
   }
+  if (o && hints && o.length > 87) {
+    // "something changed": movement, turning, jumps or shimmer it noticed (yellow rims)
+    for (let b = 0; b < CC.N_BINS; b++) {
+      const v = o[79 + b];
+      if (v < 0.02) continue;
+      const a0 = -Math.PI / 2 - CC.FOV + (b * 2 * CC.FOV) / CC.N_BINS, a1 = a0 + (2 * CC.FOV) / CC.N_BINS;
+      ctx.strokeStyle = `rgba(255,214,90,${0.35 + 0.65 * Math.min(1, v)})`; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(cx, cy, 4.1 * sc, a0, a1); ctx.stroke();
+    }
+  }
   if (o && hints) {
     // hearing
     if (o[52] > 0) {
@@ -1118,7 +1562,7 @@ function drawContAI() {
   const act = state.contSense?.act;
   $("probs").innerHTML = act ? `<div>shoot ${(act.probs[1] * 100).toFixed(0)}%<span class="bar"><i style="width:${act.probs[1] * 100}%"></i></span></div>` +
     `<div>forward ${act.mean[0].toFixed(2)}</div><div>sideways ${act.mean[1].toFixed(2)}</div><div>turn ${act.mean[2].toFixed(2)}</div>` : "";
-  $("aicaption").textContent = !hints ? "While you seek, this only shows the walls around you, the way the AI seeker feels them with 16 rays. Where hiders stand out appears here when the round ends." : "No pictures here. The free-moving seeker feels the walls with 16 rays (blue lines), notices a hider by how much it stands out from the room behind it (orange slices: brighter means easier to see), and hears footsteps within 4 m (green).";
+  $("aicaption").textContent = !hints ? "While you seek, this only shows the walls around you, the way the AI seeker feels them with 16 rays. Where hiders stand out appears here when the round ends." : "No pictures here. The free-moving seeker feels the walls with 16 rays (blue lines), notices a hider by how much it stands out from the room behind it (orange slices: brighter means easier to see), notices anything that moves or shimmers (yellow rim), and hears footsteps within 4 m (green).";
 }
 
 // ------------------------------------------------------------------ input
@@ -1127,6 +1571,7 @@ const GAME_KEYS = ["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arr
 window.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.metaKey || e.ctrlKey) return;
   const k = e.key.toLowerCase(), live = state.phase === "play" || state.phase === "head";
+  if (state.phase !== "start" && !e.repeat && (k === "m" || k === "v")) { (k === "m" ? toggleMap : toggleAI)(); return; }
   if (state.move === "free") {
     if (!live) return;
     if (GAME_KEYS.includes(k)) e.preventDefault();
@@ -1136,6 +1581,10 @@ window.addEventListener("keydown", (e) => {
     if (state.role === "hide") {
       if (k === " ") jump();
       else if (k === "p") livePaint();
+      else if (state.brain === "cont" && "123456".includes(k) && k.length === 1) contShift(+k - 1);
+      else if (state.brain === "cont" && k === "q") contDecoy();
+      else if (state.brain === "cont" && k === "e") pickKey();
+      else if (state.brain === "cont" && k === "c") nextHalf(e.shiftKey ? -1 : 1);
       else if (attached() && ["w", "a", "s", "d", "arrowup", "arrowdown", "r", "f"].includes(k)) crawl(k);
     }
     return;
@@ -1161,7 +1610,8 @@ function queueMove(m) {
 const lookBy = (dx, dy) => { player.yaw += dx * 0.0025; player.pitch = Math.max(-1.2, Math.min(1.2, player.pitch - dy * 0.0025)); };
 let drag = null;
 stage.addEventListener("mousedown", (e) => {
-  if (state.move !== "free" || !(state.phase === "play" || state.phase === "head") || e.target.closest("button, .joy, .over")) return;
+  if (state.move !== "free" || !(state.phase === "play" || state.phase === "head") || e.target.closest("button, input, label, .joy, .over, .box")) return;
+  if (state.picking && e.button === 0) { if (document.pointerLockElement === stage) pickAt(0, 0); else pickAtClient(e.clientX, e.clientY); return; }
   if (document.pointerLockElement === stage) { if (state.role === "seek" && e.button === 0) freeShoot(); return; }
   drag = { x: e.clientX, y: e.clientY };
   try { const p = stage.requestPointerLock?.(); p?.catch?.(() => {}); } catch (err) { /* drag to look instead */ }
@@ -1187,7 +1637,12 @@ function joyMove(e) {
   joyEl.firstElementChild.style.transform = `translate(${x * R * 0.6}px, ${y * R * 0.6}px)`;
 }
 stage.addEventListener("pointerdown", (e) => {
-  if (e.pointerType !== "touch" || e.target.closest("button, .joy, .over") || state.move !== "free") return;
+  if (e.pointerType !== "touch" || e.target.closest("button, input, label, .joy, .over, .box") || state.move !== "free") return;
+  if (state.picking) {                    // reopen the paint sheet after the tap's click has landed, or it would hit a swatch
+    pickAtClient(e.clientX, e.clientY);
+    setTimeout(() => { document.body.classList.add("kit-open"); renderKit(); }, 450);
+    return;
+  }
   lookTouch = { id: e.pointerId, x: e.clientX, y: e.clientY };
 });
 stage.addEventListener("pointermove", (e) => {
@@ -1198,7 +1653,16 @@ stage.addEventListener("pointermove", (e) => {
 stage.addEventListener("pointerup", (e) => { if (lookTouch && e.pointerId === lookTouch.id) lookTouch = null; });
 $("tshoot").addEventListener("click", freeShoot);
 $("tjump").addEventListener("click", jump);
-$("tpaint").addEventListener("click", livePaint);
+$("tpaint").addEventListener("click", () => { if (state.brain === "cont") { document.body.classList.toggle("kit-open"); renderKit(); } else livePaint(); });
+$("tshape").addEventListener("click", () => { if (state.cg) contShift((state.cg.shape[0] + 1) % CSHAPES.length); });
+$("tdecoy").addEventListener("click", contDecoy);
+buildKit();
+$("kitposes").addEventListener("click", (e) => { const b = e.target.closest("[data-pose]"); if (b) contShift(+b.dataset.pose); });
+$("kitparts").addEventListener("click", (e) => { const b = e.target.closest("[data-k]"); if (b) { state.half = [+b.dataset.k, +b.dataset.s]; renderKit(); } });
+$("pick").addEventListener("click", pickKey);
+$("mix").addEventListener("input", (e) => { state.brush = fromHex(e.target.value); state.picking = false; renderKit(); });
+$("kitpaint").addEventListener("click", livePaint);
+$("kitclose").addEventListener("click", () => document.body.classList.remove("kit-open"));
 $("trun").addEventListener("click", () => { player.run = !player.run; $("trun").setAttribute("aria-pressed", player.run); });
 
 $("seekpad").addEventListener("click", (e) => { const b = e.target.closest("[data-act]"); if (b) humanSeek(+b.dataset.act); });
@@ -1283,30 +1747,45 @@ map.addEventListener("click", (e) => {
   }
   if (best >= 0 && bd < 30) { state.game.spot = best; state.farStrokes = []; renderSetup(); }
 });
+function toggleMap() { const off = document.body.classList.toggle("hide-map"); $("tgmap").setAttribute("aria-pressed", !off); }
+function toggleAI() { const on = document.body.classList.toggle("show-ai"); $("tgai").setAttribute("aria-pressed", on); if (on && state.brain === "cont" && state.cg) drawContAI(); }
+$("tgmap").addEventListener("click", (e) => { toggleMap(); e.currentTarget.blur(); });
+$("tgai").addEventListener("click", (e) => { toggleAI(); e.currentTarget.blur(); });
+// on a phone the map is a small corner picture while playing: a tap makes it big, another tap small again
+$("mapbox").addEventListener("click", () => {
+  if (!matchMedia("(pointer: coarse)").matches || state.phase === "setup" || state.phase === "start") return;
+  document.body.classList.toggle("big-map");
+});
 const pick = (group, attr, set) => $(group).addEventListener("click", (e) => {
   const b = e.target.closest(`[data-${attr}]`); if (!b) return;
   document.querySelectorAll(`#${group} [data-${attr}]`).forEach((x) => x.setAttribute("aria-pressed", x === b));
   set(b.dataset[attr]);
 });
 pick("roles", "role", (v) => { state.role = v; });
+function pressRole(v) { state.role = v; document.querySelectorAll("#roles [data-role]").forEach((x) => x.setAttribute("aria-pressed", x.dataset.role === v)); }
 // v1 = grid steps against the grid agents, v2 = free roam against the free-moving agents; always 3 hiders, furnished home
-function setVersion(v) { state.version = v; state.brain = v === "v2" ? "cont" : "grid"; state.move = v === "v2" ? "free" : "grid"; state.nHiders = 3; }
+function setVersion(v) { state.version = v; state.brain = v === "v2" ? "cont" : "grid"; state.move = v === "v2" ? "free" : "grid"; state.nHiders = 3; agentLabel(); setLine(); }
 function pressVersion(v) { setVersion(v); document.querySelectorAll("#versions [data-ver]").forEach((x) => x.setAttribute("aria-pressed", x.dataset.ver === v)); }
 pick("versions", "ver", (v) => setVersion(v));
+pick("detail", "detail", (v) => { switchDetail(v); setLine(); });
 setVersion("v2");
 $("go").addEventListener("click", newRound);
 $("newround").addEventListener("click", () => {
   stopTimers(); state.phase = "start"; countdown(null); $("over").hidden = true;
   if (document.pointerLockElement) document.exitPointerLock?.();
-  $("start").hidden = false; banner(""); menuCamera(false);
+  $("start").hidden = false; banner(""); menuCamera(false); document.body.classList.remove("big-map");
 });
 
 // ------------------------------------------------------------------ boot
+state.detail = matchMedia("(pointer: coarse)").matches || innerWidth < 820 ? "light" : "full";
+document.querySelectorAll("#detail [data-detail]").forEach((x) => x.setAttribute("aria-pressed", x.dataset.detail === state.detail));
+setLine();
 const has3D = setup3D();
 if (!has3D) useFlat();
 await loadAgents();
 await loadContAgents();
+await loadAssets3d();
 await loadApartment(state.apt);
 requestAnimationFrame(loop);
 window.__game = state;   // for testing
-window.__debug = { state, contTick, contShoot, afterStep, refreshStrokes, player, keys, freeShoot, jump, livePaint, crawl, beginPlay, endRound, bodyYaw, bodyKeys };
+window.__debug = { state, contTick, contShoot, contDecoy, makeDecoy, afterStep, refreshStrokes, player, keys, freeShoot, jump, livePaint, crawl, beginPlay, endRound, bodyYaw, bodyKeys, renderKit, pickAt, contShift, stopTimers, camera: () => camera, posed, setFloor };
